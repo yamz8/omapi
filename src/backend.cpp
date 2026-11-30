@@ -1,5 +1,8 @@
 #include "backend.h"
 
+#include "auth.h"
+#include "body.h"
+
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
@@ -129,6 +132,28 @@ QJsonArray pairsToJson(const QVector<Pair> &pairs) {
     return array;
 }
 
+QJsonArray checksToJson(const QVector<Check> &checks) {
+    QJsonArray array;
+    for (const Check &check : checks)
+        array.append(QJsonObject{{QStringLiteral("kind"), check.kind},
+                                 {QStringLiteral("path"), check.path},
+                                 {QStringLiteral("expected"), check.expected}});
+    return array;
+}
+
+QVector<Check> checksFromJson(const QJsonArray &array) {
+    QVector<Check> checks;
+    for (const QJsonValue &value : array) {
+        const QJsonObject object = value.toObject();
+        const QString kind = object.value(QStringLiteral("kind")).toString();
+        if (kind != QLatin1String("status") && kind != QLatin1String("header") && kind != QLatin1String("json"))
+            continue;
+        checks.append({kind, object.value(QStringLiteral("path")).toString(),
+                       object.value(QStringLiteral("expected")).toString()});
+    }
+    return checks;
+}
+
 QVector<Pair> pairsFromJson(const QJsonArray &array) {
     QVector<Pair> pairs;
     for (const QJsonValue &value : array) {
@@ -152,7 +177,7 @@ bool isUtf8(const QByteArray &bytes) {
 
 Backend::Backend(const QString &storageFile, QObject *parent)
     : QAbstractListModel(parent), m_params(new PairModel(this)), m_headers(new PairModel(this)),
-      m_variables(new PairModel(this)) {
+      m_variables(new PairModel(this)), m_form(new PairModel(this)) {
     m_timeout.setSingleShot(true);
     connect(&m_timeout, &QTimer::timeout, this, [this] {
         if (!m_reply)
@@ -188,6 +213,12 @@ Backend::Backend(const QString &storageFile, QObject *parent)
         scheduleSave();
     });
     connect(m_variables, &PairModel::edited, this, [this] { scheduleSave(); });
+    connect(m_form, &PairModel::edited, this, [this] {
+        if (!hasCurrent())
+            return;
+        m_requests[m_current].formFields = m_form->pairs();
+        scheduleSave();
+    });
 
     // The look harness must not open the user's collection, and the picture
     // needs made-up content rather than an empty window.
@@ -253,6 +284,7 @@ void Backend::setCurrentIndex(int index) {
     emit currentIndexChanged();
     emit currentChanged();
     emit urlChanged();
+    emit checksChanged();
 }
 
 void Backend::setName(const QString &name) {
@@ -306,7 +338,9 @@ void Backend::setContentType(const QString &contentType) {
 }
 
 void Backend::setAuth(const QString &auth) {
-    if (!hasCurrent() || (auth != QLatin1String("none") && auth != QLatin1String("bearer") && auth != QLatin1String("basic")))
+    const bool known = auth == QLatin1String("none") || auth == QLatin1String("bearer") || auth == QLatin1String("basic")
+        || auth == QLatin1String("apikey") || auth == QLatin1String("oauth");
+    if (!hasCurrent() || !known)
         return;
     if (m_requests.at(m_current).auth == auth)
         return;
@@ -340,6 +374,125 @@ void Backend::setPassword(const QString &password) {
     m_requests[m_current].password = password;
     emit currentChanged();
     clearError();
+    scheduleSave();
+}
+
+void Backend::setBodyMode(const QString &bodyMode) {
+    const bool known = bodyMode == QLatin1String("raw") || bodyMode == QLatin1String("form")
+        || bodyMode == QLatin1String("multipart") || bodyMode == QLatin1String("graphql");
+    if (!hasCurrent() || !known || m_requests.at(m_current).bodyMode == bodyMode)
+        return;
+    m_requests[m_current].bodyMode = bodyMode;
+    emit currentChanged();
+    scheduleSave();
+}
+
+void Backend::setGraphqlVariables(const QString &variables) {
+    if (!hasCurrent() || m_requests.at(m_current).graphqlVariables == variables)
+        return;
+    m_requests[m_current].graphqlVariables = variables;
+    emit currentChanged();
+    scheduleSave();
+}
+
+namespace {
+
+bool setStringField(QString &field, const QString &value) {
+    if (field == value)
+        return false;
+    field = value;
+    return true;
+}
+
+} // namespace
+
+void Backend::setApiKeyName(const QString &name) {
+    if (!hasCurrent() || !setStringField(m_requests[m_current].apiKeyName, name))
+        return;
+    emit currentChanged();
+    scheduleSave();
+}
+
+void Backend::setApiKeyValue(const QString &value) {
+    if (!hasCurrent() || !setStringField(m_requests[m_current].apiKeyValue, value))
+        return;
+    emit currentChanged();
+    scheduleSave();
+}
+
+void Backend::setApiKeyIn(const QString &where) {
+    if (!hasCurrent() || (where != QLatin1String("header") && where != QLatin1String("query")))
+        return;
+    if (!setStringField(m_requests[m_current].apiKeyIn, where))
+        return;
+    emit currentChanged();
+    scheduleSave();
+}
+
+void Backend::setOauthTokenUrl(const QString &url) {
+    if (!hasCurrent() || !setStringField(m_requests[m_current].oauthTokenUrl, url))
+        return;
+    emit currentChanged();
+    scheduleSave();
+}
+
+void Backend::setOauthClientId(const QString &id) {
+    if (!hasCurrent() || !setStringField(m_requests[m_current].oauthClientId, id))
+        return;
+    emit currentChanged();
+    scheduleSave();
+}
+
+void Backend::setOauthClientSecret(const QString &secret) {
+    if (!hasCurrent() || !setStringField(m_requests[m_current].oauthClientSecret, secret))
+        return;
+    emit currentChanged();
+    scheduleSave();
+}
+
+void Backend::setOauthScope(const QString &scope) {
+    if (!hasCurrent() || !setStringField(m_requests[m_current].oauthScope, scope))
+        return;
+    emit currentChanged();
+    scheduleSave();
+}
+
+QVariantList Backend::checks() const {
+    QVariantList list;
+    if (!hasCurrent())
+        return list;
+    for (const Check &check : m_requests.at(m_current).checks) {
+        list.append(QVariantMap{{QStringLiteral("kind"), check.kind},
+                                {QStringLiteral("path"), check.path},
+                                {QStringLiteral("expected"), check.expected}});
+    }
+    return list;
+}
+
+void Backend::addCheck() {
+    if (!hasCurrent())
+        return;
+    m_requests[m_current].checks.append({QStringLiteral("status"), {}, QStringLiteral("200")});
+    emit checksChanged();
+    scheduleSave();
+}
+
+void Backend::removeCheck(int row) {
+    if (!hasCurrent() || row < 0 || row >= m_requests.at(m_current).checks.size())
+        return;
+    m_requests[m_current].checks.removeAt(row);
+    emit checksChanged();
+    scheduleSave();
+}
+
+void Backend::setCheck(int row, const QString &kind, const QString &path, const QString &expected) {
+    if (!hasCurrent() || row < 0 || row >= m_requests.at(m_current).checks.size())
+        return;
+    const bool known = kind == QLatin1String("status") || kind == QLatin1String("header") || kind == QLatin1String("json");
+    Check &check = m_requests[m_current].checks[row];
+    check.kind = known ? kind : QStringLiteral("status");
+    check.path = path;
+    check.expected = expected;
     scheduleSave();
 }
 
@@ -401,6 +554,7 @@ void Backend::deleteRequest() {
         emit currentIndexChanged();
         emit currentChanged();
         emit urlChanged();
+        emit checksChanged();
     } else {
         setCurrentIndex(next);
     }
@@ -429,6 +583,12 @@ void Backend::sendOrCancel() {
 void Backend::cancel() {
     if (!m_reply)
         return;
+    // Advancing the run changes the current request, which cancels the reply
+    // that already finished. A cancel from the user stops the run instead.
+    if (m_running && !m_advancing) {
+        m_running = false;
+        emit runChanged();
+    }
     m_cancelQuiet = true;
     QNetworkReply *reply = m_reply;
     m_reply = nullptr;
@@ -475,18 +635,51 @@ void Backend::send() {
         setError(QStringLiteral("unknown-variable"), missing.join(QStringLiteral(", ")));
         return;
     }
-    if (urlText.isEmpty()) {
+    QString urlTextFinal = urlText;
+    const QString apiKeyName = substitute(request.apiKeyName, &missing);
+    const QString apiKeyValue = substitute(request.apiKeyValue, &missing);
+    missing.removeDuplicates();
+    if (!missing.isEmpty()) {
+        setError(QStringLiteral("unknown-variable"), missing.join(QStringLiteral(", ")));
+        return;
+    }
+    if (request.auth == QLatin1String("apikey")) {
+        if (apiKeyName.trimmed().isEmpty()) {
+            setError(QStringLiteral("empty-key"), {});
+            return;
+        }
+        // The helper edits the copy. A query key is then appended to the URL
+        // that will actually be sent, not written back into the saved request.
+        const ApiKeyIn where = request.apiKeyIn == QLatin1String("query") ? ApiKeyIn::Query : ApiKeyIn::Header;
+        Request copy = request;
+        copy.headers.clear();
+        for (const Header &header : headers)
+            copy.headers.append({header.key, header.value, true});
+        const Request keyed = applyApiKey(copy, apiKeyName, apiKeyValue, where);
+        if (where == ApiKeyIn::Header) {
+            headers.clear();
+            for (const Pair &pair : keyed.headers)
+                if (pair.included && !pair.key.isEmpty())
+                    headers.append({pair.key, pair.value});
+        } else {
+            const QByteArray extra = QUrl::toPercentEncoding(apiKeyName) + "=" + QUrl::toPercentEncoding(apiKeyValue);
+            urlTextFinal += urlTextFinal.contains(QLatin1Char('?')) ? QLatin1Char('&') + QString::fromUtf8(extra)
+                                                                    : QLatin1Char('?') + QString::fromUtf8(extra);
+            Q_UNUSED(keyed);
+        }
+    }
+    if (urlTextFinal.isEmpty()) {
         setError(QStringLiteral("empty-url"), {});
         return;
     }
 
-    const QUrl url(urlText, QUrl::TolerantMode);
+    const QUrl url(urlTextFinal, QUrl::TolerantMode);
     if (!url.isValid() || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))
         || url.host().isEmpty()) {
         setError(QStringLiteral("bad-url"), {});
         return;
     }
-    if (request.auth == QLatin1String("bearer") && token.trimmed().isEmpty()) {
+    if ((request.auth == QLatin1String("bearer") || request.auth == QLatin1String("oauth")) && token.trimmed().isEmpty()) {
         setError(QStringLiteral("empty-token"), {});
         return;
     }
@@ -515,13 +708,51 @@ void Backend::send() {
         network.setRawHeader("User-Agent", "omapi/0.1.0");
     // Auth is applied after the user's headers so a Bearer or Basic choice
     // wins over a stale Authorization row.
-    if (request.auth == QLatin1String("bearer"))
+    if (request.auth == QLatin1String("bearer") || request.auth == QLatin1String("oauth"))
         network.setRawHeader("Authorization", "Bearer " + token.toUtf8());
     else if (request.auth == QLatin1String("basic"))
         network.setRawHeader("Authorization", "Basic " + (username + QLatin1Char(':') + password).toUtf8().toBase64());
 
-    const QByteArray body = bodyText.toUtf8();
-    if (!body.isEmpty() && !request.contentType.isEmpty() && !hasContentType)
+    QByteArray body = bodyText.toUtf8();
+    QString forcedType;
+    if (request.bodyMode == QLatin1String("form") || request.bodyMode == QLatin1String("multipart")) {
+        QVector<Pair> fields;
+        for (const Pair &field : request.formFields) {
+            QStringList fieldMissing;
+            fields.append({substitute(field.key, &fieldMissing), substitute(field.value, &fieldMissing), field.included});
+            missing += fieldMissing;
+        }
+        missing.removeDuplicates();
+        if (!missing.isEmpty()) {
+            setError(QStringLiteral("unknown-variable"), missing.join(QStringLiteral(", ")));
+            return;
+        }
+        if (request.bodyMode == QLatin1String("form")) {
+            body = encodeUrlEncoded(fields);
+            forcedType = QStringLiteral("application/x-www-form-urlencoded");
+        } else {
+            const Multipart encoded = encodeMultipart(fields, QStringLiteral("omapi-boundary"));
+            body = encoded.body;
+            forcedType = QString::fromUtf8(encoded.contentType);
+        }
+    } else if (request.bodyMode == QLatin1String("graphql")) {
+        const QString variables = substitute(request.graphqlVariables, &missing);
+        missing.removeDuplicates();
+        if (!missing.isEmpty()) {
+            setError(QStringLiteral("unknown-variable"), missing.join(QStringLiteral(", ")));
+            return;
+        }
+        const GraphqlBody encoded = encodeGraphql(bodyText, variables);
+        if (!encoded.error.isEmpty()) {
+            setError(QStringLiteral("bad-graphql"), encoded.error);
+            return;
+        }
+        body = encoded.body.toUtf8();
+        forcedType = encoded.contentType;
+    }
+    if (!forcedType.isEmpty())
+        network.setRawHeader("Content-Type", forcedType.toUtf8());
+    else if (!body.isEmpty() && !request.contentType.isEmpty() && !hasContentType)
         network.setRawHeader("Content-Type", request.contentType.toUtf8());
 
     m_timedOut = false;
@@ -562,18 +793,28 @@ void Backend::onFinished() {
     }
     if (quiet)
         return;
+    auto failRun = [this](const QString &summary) {
+        if (!m_running)
+            return;
+        finishRunStep(false, summary);
+        ++m_runIndex;
+        QTimer::singleShot(0, this, &Backend::runNext);
+    };
     if (m_timedOut) {
         setError(QStringLiteral("timeout"), {});
+        failRun(QStringLiteral("timeout"));
         return;
     }
     if (m_tooLarge) {
         setError(QStringLiteral("too-large"), {});
+        failRun(QStringLiteral("too-large"));
         return;
     }
 
     const QVariant statusValue = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
     if (!statusValue.isValid()) {
         setError(QStringLiteral("network"), reply->errorString());
+        failRun(reply->errorString());
         return;
     }
 
@@ -589,8 +830,12 @@ void Backend::onFinished() {
     m_sizeBytes = bytes.size();
     m_finalUrl = reply->url().toString(QUrl::FullyEncoded);
     QStringList lines;
+    m_responseHeaderPairs.clear();
     for (const auto &header : reply->rawHeaderPairs()) {
-        lines << QString::fromUtf8(header.first) + QStringLiteral(": ") + QString::fromUtf8(header.second);
+        const QString key = QString::fromUtf8(header.first);
+        const QString value = QString::fromUtf8(header.second);
+        lines << key + QStringLiteral(": ") + value;
+        m_responseHeaderPairs.append({key, value});
     }
     m_responseHeadersText = lines.join(QLatin1Char('\n'));
 
@@ -610,7 +855,175 @@ void Backend::onFinished() {
     m_showPretty = m_json;
     m_hasResponse = true;
     clearError();
+    applyChecks();
     emit responseChanged();
+    if (m_running) {
+        finishRunStep(m_checksFailed == 0, m_checksFailed == 0 ? QString() : m_checkDetail);
+        ++m_runIndex;
+        QTimer::singleShot(0, this, &Backend::runNext);
+    }
+}
+
+void Backend::applyChecks() {
+    m_checksPassed = 0;
+    m_checksFailed = 0;
+    m_checkDetail.clear();
+    if (!hasCurrent())
+        return;
+    const QByteArray body = m_binary ? QByteArray() : m_body.toUtf8();
+    for (const CheckResult &result : runChecks(m_requests.at(m_current).checks, m_status, m_responseHeaderPairs, body)) {
+        if (result.passed) {
+            ++m_checksPassed;
+        } else {
+            ++m_checksFailed;
+            if (m_checkDetail.isEmpty())
+                m_checkDetail = result.message;
+        }
+    }
+}
+
+void Backend::finishRunStep(bool passed, const QString &summary) {
+    if (m_runIndex < 0 || m_runIndex >= m_requests.size())
+        return;
+    const Request &request = m_requests.at(m_runIndex);
+    m_runRows.append(QVariantMap{{QStringLiteral("name"), request.name},
+                                 {QStringLiteral("method"), request.method},
+                                 {QStringLiteral("url"), request.url},
+                                 {QStringLiteral("passed"), passed},
+                                 {QStringLiteral("summary"), summary}});
+    if (passed)
+        ++m_runPassed;
+    else
+        ++m_runFailed;
+    emit runChanged();
+}
+
+void Backend::runAll() {
+    if (m_requests.isEmpty()) {
+        setError(QStringLiteral("no-request"), {});
+        return;
+    }
+    stopRun();
+    m_runRows.clear();
+    m_runPassed = 0;
+    m_runFailed = 0;
+    m_runIndex = 0;
+    m_running = true;
+    emit runChanged();
+    runNext();
+}
+
+void Backend::stopRun() {
+    if (!m_running && m_reply == nullptr)
+        return;
+    m_running = false;
+    cancel();
+    emit runChanged();
+}
+
+void Backend::runNext() {
+    if (!m_running)
+        return;
+    if (m_runIndex >= m_requests.size()) {
+        m_running = false;
+        emit runChanged();
+        return;
+    }
+    m_advancing = true;
+    setCurrentIndex(m_runIndex);
+    m_advancing = false;
+    send();
+    if (m_busy)
+        return;
+    finishRunStep(false, m_errorDetail.isEmpty() ? m_errorCode : m_errorDetail);
+    ++m_runIndex;
+    QTimer::singleShot(0, this, &Backend::runNext);
+}
+
+void Backend::fetchOAuthToken() {
+    if (!hasCurrent())
+        return;
+    const Request &request = m_requests.at(m_current);
+    if (request.oauthTokenUrl.trimmed().isEmpty()) {
+        setError(QStringLiteral("empty-token-url"), {});
+        return;
+    }
+    if (request.oauthClientId.isEmpty()) {
+        setError(QStringLiteral("empty-client"), {});
+        return;
+    }
+    if (m_oauthReply) {
+        m_oauthReply->disconnect(this);
+        m_oauthReply->abort();
+        m_oauthReply->deleteLater();
+        m_oauthReply = nullptr;
+    }
+    const TokenRequest tokenRequest = oauthClientCredentials(request.oauthTokenUrl.trimmed(), request.oauthClientId,
+                                                             request.oauthClientSecret, request.oauthScope);
+    QNetworkRequest network{QUrl(tokenRequest.url)};
+    network.setHeader(QNetworkRequest::ContentTypeHeader, tokenRequest.contentType);
+    network.setRawHeader("Authorization", tokenRequest.authorization.toUtf8());
+    m_oauthReply = m_nam.post(network, tokenRequest.body);
+    connect(m_oauthReply, &QNetworkReply::finished, this, &Backend::onOAuthFinished);
+    clearError();
+}
+
+void Backend::onOAuthFinished() {
+    auto *reply = qobject_cast<QNetworkReply *>(sender());
+    if (!reply)
+        return;
+    reply->deleteLater();
+    if (m_oauthReply == reply)
+        m_oauthReply = nullptr;
+    if (reply->error() != QNetworkReply::NoError && !reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid()) {
+        setError(QStringLiteral("oauth"), reply->errorString());
+        return;
+    }
+    const TokenResult token = parseOAuthToken(reply->readAll());
+    if (!token.error.isEmpty()) {
+        setError(QStringLiteral("oauth"), token.error);
+        return;
+    }
+    if (!hasCurrent())
+        return;
+    m_requests[m_current].token = token.accessToken;
+    emit currentChanged();
+    clearError();
+    scheduleSave();
+}
+
+void Backend::toggleMock() {
+    if (m_mockRunning) {
+        // QTcpServer has no close in the wrapper. Dropping the listen by
+        // replacing examples and closing the server needs the server itself.
+        m_mock.close();
+        m_mockRunning = false;
+        m_mockUrl.clear();
+        emit mockChanged();
+        return;
+    }
+    QVector<Example> examples;
+    for (const Request &request : m_requests) {
+        const QUrl url(request.url, QUrl::TolerantMode);
+        if (!url.isValid() || url.path().isEmpty())
+            continue;
+        Example example;
+        example.method = request.method;
+        example.path = url.path();
+        example.status = 200;
+        example.contentType = request.contentType.isEmpty() ? QStringLiteral("application/json") : request.contentType;
+        example.body = request.body.isEmpty() ? QByteArrayLiteral("{\"ok\":true}") : request.body.toUtf8();
+        examples.append(example);
+    }
+    m_mock.setExamples(examples);
+    if (!m_mock.listen()) {
+        setError(QStringLiteral("mock"), m_mock.errorString());
+        return;
+    }
+    m_mockRunning = true;
+    m_mockUrl = QStringLiteral("http://127.0.0.1:%1").arg(m_mock.port());
+    clearError();
+    emit mockChanged();
 }
 
 bool Backend::saveNow() {
@@ -736,11 +1149,13 @@ void Backend::loadEditors() {
     if (!hasCurrent()) {
         m_params->setPairs({});
         m_headers->setPairs({});
+        m_form->setPairs({});
         return;
     }
     const Request &request = m_requests.at(m_current);
     m_params->setPairs(request.params);
     m_headers->setPairs(request.headers);
+    m_form->setPairs(request.formFields);
 }
 
 void Backend::commitEditors() {
@@ -748,6 +1163,7 @@ void Backend::commitEditors() {
         return;
     m_requests[m_current].params = m_params->pairs();
     m_requests[m_current].headers = m_headers->pairs();
+    m_requests[m_current].formFields = m_form->pairs();
 }
 
 void Backend::syncParamsFromUrl() {
@@ -779,6 +1195,9 @@ void Backend::clearResponse() {
     if (!m_hasResponse && m_status == 0 && m_body.isEmpty() && m_finalUrl.isEmpty())
         return;
     m_hasResponse = false;
+    m_checksPassed = 0;
+    m_checksFailed = 0;
+    m_checkDetail.clear();
     m_status = 0;
     m_statusText.clear();
     m_elapsedMs = 0;
@@ -847,11 +1266,22 @@ QJsonObject Backend::toJson() const {
                                     {QStringLiteral("params"), pairsToJson(request.params)},
                                     {QStringLiteral("headers"), pairsToJson(request.headers)},
                                     {QStringLiteral("body"), request.body},
+                                    {QStringLiteral("bodyMode"), request.bodyMode},
+                                    {QStringLiteral("formFields"), pairsToJson(request.formFields)},
+                                    {QStringLiteral("graphqlVariables"), request.graphqlVariables},
                                     {QStringLiteral("contentType"), request.contentType},
                                     {QStringLiteral("auth"), request.auth},
                                     {QStringLiteral("token"), request.token},
                                     {QStringLiteral("username"), request.username},
-                                    {QStringLiteral("password"), request.password}});
+                                    {QStringLiteral("password"), request.password},
+                                    {QStringLiteral("apiKeyName"), request.apiKeyName},
+                                    {QStringLiteral("apiKeyValue"), request.apiKeyValue},
+                                    {QStringLiteral("apiKeyIn"), request.apiKeyIn},
+                                    {QStringLiteral("oauthTokenUrl"), request.oauthTokenUrl},
+                                    {QStringLiteral("oauthClientId"), request.oauthClientId},
+                                    {QStringLiteral("oauthClientSecret"), request.oauthClientSecret},
+                                    {QStringLiteral("oauthScope"), request.oauthScope},
+                                    {QStringLiteral("checks"), checksToJson(request.checks)}});
     }
     return {{QStringLiteral("version"), 1},
             {QStringLiteral("variables"), pairsToJson(m_variables->pairs())},
@@ -882,13 +1312,30 @@ bool Backend::readCollection(const QByteArray &bytes) {
         request.params = pairsFromJson(object.value(QStringLiteral("params")).toArray());
         request.headers = pairsFromJson(object.value(QStringLiteral("headers")).toArray());
         request.body = object.value(QStringLiteral("body")).toString();
+        request.bodyMode = object.value(QStringLiteral("bodyMode")).toString(QStringLiteral("raw"));
+        if (request.bodyMode != QLatin1String("form") && request.bodyMode != QLatin1String("multipart")
+            && request.bodyMode != QLatin1String("graphql"))
+            request.bodyMode = QStringLiteral("raw");
+        request.formFields = pairsFromJson(object.value(QStringLiteral("formFields")).toArray());
+        request.graphqlVariables = object.value(QStringLiteral("graphqlVariables")).toString();
         request.contentType = object.value(QStringLiteral("contentType")).toString();
         request.auth = object.value(QStringLiteral("auth")).toString(QStringLiteral("none"));
-        if (request.auth != QLatin1String("bearer") && request.auth != QLatin1String("basic"))
+        if (request.auth != QLatin1String("bearer") && request.auth != QLatin1String("basic")
+            && request.auth != QLatin1String("apikey") && request.auth != QLatin1String("oauth"))
             request.auth = QStringLiteral("none");
         request.token = object.value(QStringLiteral("token")).toString();
         request.username = object.value(QStringLiteral("username")).toString();
         request.password = object.value(QStringLiteral("password")).toString();
+        request.apiKeyName = object.value(QStringLiteral("apiKeyName")).toString();
+        request.apiKeyValue = object.value(QStringLiteral("apiKeyValue")).toString();
+        request.apiKeyIn = object.value(QStringLiteral("apiKeyIn")).toString(QStringLiteral("header"));
+        if (request.apiKeyIn != QLatin1String("query"))
+            request.apiKeyIn = QStringLiteral("header");
+        request.oauthTokenUrl = object.value(QStringLiteral("oauthTokenUrl")).toString();
+        request.oauthClientId = object.value(QStringLiteral("oauthClientId")).toString();
+        request.oauthClientSecret = object.value(QStringLiteral("oauthClientSecret")).toString();
+        request.oauthScope = object.value(QStringLiteral("oauthScope")).toString();
+        request.checks = checksFromJson(object.value(QStringLiteral("checks")).toArray());
         requests.append(request);
     }
 

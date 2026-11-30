@@ -28,6 +28,8 @@ public:
     // set before listen or changed afterwards.
     void setExamples(const QVector<Example> &examples);
     bool listen();
+    void close();
+    QString errorString() const;
     quint16 port() const;
 
 private:

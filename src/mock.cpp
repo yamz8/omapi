@@ -74,6 +74,14 @@ quint16 MockServer::port() const {
     return m_server.serverPort();
 }
 
+void MockServer::close() {
+    m_server.close();
+}
+
+QString MockServer::errorString() const {
+    return m_server.errorString();
+}
+
 void MockServer::acceptPending() {
     while (QTcpSocket *socket = m_server.nextPendingConnection()) {
         connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);

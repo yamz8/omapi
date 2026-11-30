@@ -31,11 +31,15 @@ ApplicationWindow {
     property bool forceQuit: false
 
     readonly property var methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
-    readonly property var authValues: ["none", "bearer", "basic"]
+    readonly property var authValues: ["none", "bearer", "basic", "apikey", "oauth"]
+    readonly property var bodyModes: ["raw", "form", "multipart", "graphql"]
     readonly property var contentTypes: ["", "application/json", "text/plain", "application/xml", "application/x-www-form-urlencoded"]
-    readonly property var editorTabs: [qsTr("Params"), qsTr("Headers"), qsTr("Body"), qsTr("Auth"), qsTr("Variables")]
-    readonly property var authLabels: [qsTr("None"), qsTr("Bearer token"), qsTr("Basic")]
+    readonly property var editorTabs: [qsTr("Params"), qsTr("Headers"), qsTr("Body"), qsTr("Auth"), qsTr("Variables"), qsTr("Checks")]
+    readonly property var authLabels: [qsTr("None"), qsTr("Bearer token"), qsTr("Basic"), qsTr("API key"), qsTr("OAuth")]
+    readonly property var bodyModeLabels: [qsTr("Raw"), qsTr("Form"), qsTr("Multipart"), qsTr("GraphQL")]
     readonly property var contentLabels: [qsTr("None"), qsTr("JSON"), qsTr("Text"), qsTr("XML"), qsTr("Form")]
+    readonly property var checkKinds: ["status", "header", "json"]
+    readonly property var checkKindLabels: [qsTr("Status"), qsTr("Header"), qsTr("JSON")]
     readonly property var shortcuts: [
             { keys: "Ctrl+Enter", action: qsTr("Send or cancel") },
             { keys: "Ctrl+N", action: qsTr("New request") },
@@ -43,7 +47,9 @@ ApplicationWindow {
             { keys: "Ctrl+Shift+Backspace", action: qsTr("Delete this request") },
             { keys: "Ctrl+S", action: qsTr("Save requests") },
             { keys: "Ctrl+Up / Ctrl+Down", action: qsTr("Previous or next request") },
-            { keys: "Ctrl+1 … 5", action: qsTr("Params, headers, body, auth, or variables") },
+            { keys: "Ctrl+1 … 6", action: qsTr("Params, headers, body, auth, variables, or checks") },
+            { keys: "Ctrl+Shift+Enter", action: qsTr("Run all requests") },
+            { keys: "Ctrl+M", action: qsTr("Toggle the mock server") },
             { keys: "Ctrl+Shift+C", action: qsTr("Copy the response") },
             { keys: "Ctrl+Z", action: qsTr("Undo typing") },
             { keys: "Ctrl+Shift+Z", action: qsTr("Redo typing") },
@@ -67,6 +73,18 @@ ApplicationWindow {
             return qsTr("Enter a token first")
         if (code === "empty-username")
             return qsTr("Enter a username first")
+        if (code === "empty-key")
+            return qsTr("Enter a key name first")
+        if (code === "empty-token-url")
+            return qsTr("Enter a token URL first")
+        if (code === "empty-client")
+            return qsTr("Enter a client ID first")
+        if (code === "bad-graphql")
+            return qsTr("Variables are not JSON: %1").arg(backend.errorDetail)
+        if (code === "oauth")
+            return qsTr("Could not fetch a token: %1").arg(backend.errorDetail)
+        if (code === "mock")
+            return qsTr("Could not start the mock server: %1").arg(backend.errorDetail)
         if (code === "timeout")
             return qsTr("Timed out after %1 seconds").arg(backend.timeoutSeconds.toLocaleString(Qt.locale(translator.language), "f", 0))
         if (code === "too-large")
@@ -128,9 +146,16 @@ ApplicationWindow {
         nameField.text = backend.name
         urlField.text = backend.url
         bodyField.text = backend.body
+        graphqlField.text = backend.graphqlVariables
         tokenField.text = backend.token
         userField.text = backend.username
         passField.text = backend.password
+        keyNameField.text = backend.apiKeyName
+        keyValueField.text = backend.apiKeyValue
+        tokenUrlField.text = backend.oauthTokenUrl
+        clientIdField.text = backend.oauthClientId
+        clientSecretField.text = backend.oauthClientSecret
+        scopeField.text = backend.oauthScope
         reloadCombos()
         applying = false
     }
@@ -142,6 +167,9 @@ ApplicationWindow {
         authBox.currentIndex = authIndex < 0 ? 0 : authIndex
         const typeIndex = contentTypes.indexOf(backend.contentType)
         contentBox.currentIndex = typeIndex < 0 ? 0 : typeIndex
+        const modeIndex = bodyModes.indexOf(backend.bodyMode)
+        bodyModeBox.currentIndex = modeIndex < 0 ? 0 : modeIndex
+        keyInBox.currentIndex = backend.apiKeyIn === "query" ? 1 : 0
         applying = false
     }
 
@@ -163,6 +191,11 @@ ApplicationWindow {
         backend.copyToClipboard(responseText)
     }
 
+    function runAll() {
+        runDialog.open()
+        backend.runAll()
+    }
+
     Shortcut { sequence: "Ctrl+Return"; onActivated: backend.sendOrCancel() }
     Shortcut { sequence: "Ctrl+Enter"; onActivated: backend.sendOrCancel() }
     Shortcut { sequence: "Ctrl+N"; onActivated: win.addRequest() }
@@ -176,6 +209,10 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+3"; onActivated: win.editorTab = 2 }
     Shortcut { sequence: "Ctrl+4"; onActivated: win.editorTab = 3 }
     Shortcut { sequence: "Ctrl+5"; onActivated: win.editorTab = 4 }
+    Shortcut { sequence: "Ctrl+6"; onActivated: win.editorTab = 5 }
+    Shortcut { sequence: "Ctrl+Shift+Return"; onActivated: win.runAll() }
+    Shortcut { sequence: "Ctrl+Shift+Enter"; onActivated: win.runAll() }
+    Shortcut { sequence: "Ctrl+M"; onActivated: backend.toggleMock() }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: win.copyResponse() }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+?"; onActivated: help.opened ? help.close() : help.open() }
@@ -488,7 +525,16 @@ ApplicationWindow {
                                 ColumnLayout {
                                     anchors.fill: parent
                                     spacing: 8
+                                    ComboBox {
+                                        id: bodyModeBox
+                                        model: win.bodyModeLabels
+                                        Layout.preferredWidth: 220
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        onActivated: if (!win.applying) backend.setBodyMode(win.bodyModes[currentIndex])
+                                    }
                                     RowLayout {
+                                        visible: backend.bodyMode === "raw"
                                         Layout.fillWidth: true
                                         Label {
                                             text: qsTr("Content type")
@@ -508,15 +554,33 @@ ApplicationWindow {
                                     TextArea {
                                         id: bodyField
                                         objectName: "bodyField"
+                                        visible: backend.bodyMode === "raw" || backend.bodyMode === "graphql"
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
-                                        placeholderText: qsTr("Body")
+                                        placeholderText: backend.bodyMode === "graphql" ? qsTr("Query") : qsTr("Body")
                                         wrapMode: TextEdit.Wrap
                                         font.family: "monospace"
                                         font.pixelSize: theme.textSize
                                         Material.roundedScale: theme.radius
                                         selectByMouse: true
                                         onTextEdited: if (!win.applying) backend.setBody(text)
+                                    }
+                                    TextField {
+                                        id: graphqlField
+                                        visible: backend.bodyMode === "graphql"
+                                        Layout.fillWidth: true
+                                        placeholderText: qsTr("Variables JSON")
+                                        font.family: "monospace"
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        selectByMouse: true
+                                        onTextEdited: if (!win.applying) backend.setGraphqlVariables(text)
+                                    }
+                                    PairEditor {
+                                        visible: backend.bodyMode === "form" || backend.bodyMode === "multipart"
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        pairModel: backend.formFields
                                     }
                                 }
                             }
@@ -566,11 +630,97 @@ ApplicationWindow {
                                         echoMode: TextInput.Password
                                         onTextEdited: if (!win.applying) backend.setPassword(text)
                                     }
+                                    TextField {
+                                        id: keyNameField
+                                        visible: backend.auth === "apikey"
+                                        Layout.fillWidth: true
+                                        placeholderText: qsTr("Key name")
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        selectByMouse: true
+                                        onTextEdited: if (!win.applying) backend.setApiKeyName(text)
+                                    }
+                                    TextField {
+                                        id: keyValueField
+                                        visible: backend.auth === "apikey"
+                                        Layout.fillWidth: true
+                                        placeholderText: qsTr("Key value")
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        selectByMouse: true
+                                        echoMode: TextInput.Password
+                                        onTextEdited: if (!win.applying) backend.setApiKeyValue(text)
+                                    }
+                                    ComboBox {
+                                        id: keyInBox
+                                        visible: backend.auth === "apikey"
+                                        model: [qsTr("Header"), qsTr("Query")]
+                                        Layout.preferredWidth: 180
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        onActivated: if (!win.applying) backend.setApiKeyIn(currentIndex === 1 ? "query" : "header")
+                                    }
+                                    TextField {
+                                        id: tokenUrlField
+                                        visible: backend.auth === "oauth"
+                                        Layout.fillWidth: true
+                                        placeholderText: qsTr("Token URL")
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        selectByMouse: true
+                                        onTextEdited: if (!win.applying) backend.setOauthTokenUrl(text)
+                                    }
+                                    TextField {
+                                        id: clientIdField
+                                        visible: backend.auth === "oauth"
+                                        Layout.fillWidth: true
+                                        placeholderText: qsTr("Client ID")
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        selectByMouse: true
+                                        onTextEdited: if (!win.applying) backend.setOauthClientId(text)
+                                    }
+                                    TextField {
+                                        id: clientSecretField
+                                        visible: backend.auth === "oauth"
+                                        Layout.fillWidth: true
+                                        placeholderText: qsTr("Client secret")
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        selectByMouse: true
+                                        echoMode: TextInput.Password
+                                        onTextEdited: if (!win.applying) backend.setOauthClientSecret(text)
+                                    }
+                                    TextField {
+                                        id: scopeField
+                                        visible: backend.auth === "oauth"
+                                        Layout.fillWidth: true
+                                        placeholderText: qsTr("Scope")
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        selectByMouse: true
+                                        onTextEdited: if (!win.applying) backend.setOauthScope(text)
+                                    }
+                                    Button {
+                                        visible: backend.auth === "oauth"
+                                        text: qsTr("Fetch token")
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        onClicked: backend.fetchOAuthToken()
+                                    }
                                     Label {
-                                        visible: backend.auth !== "none"
+                                        visible: backend.auth === "bearer" || backend.auth === "basic" || backend.auth === "oauth"
                                         Layout.fillWidth: true
                                         wrapMode: Text.Wrap
                                         text: qsTr("Sent as an Authorization header, ahead of any Authorization header you added.")
+                                        color: theme.colors.muted
+                                        font.pixelSize: theme.textSize
+                                    }
+                                    Label {
+                                        visible: backend.auth === "apikey"
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        text: qsTr("Sent as a header or a query parameter, using the name you give.")
                                         color: theme.colors.muted
                                         font.pixelSize: theme.textSize
                                     }
@@ -591,6 +741,81 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         pairModel: backend.variables
+                                    }
+                                }
+                            }
+                            Item {
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    spacing: 8
+                                    Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        text: qsTr("Checked after each send.")
+                                        color: theme.colors.muted
+                                        font.pixelSize: theme.textSize
+                                    }
+                                    Button {
+                                        text: qsTr("Add")
+                                        flat: true
+                                        font.pixelSize: theme.textSize
+                                        Material.roundedScale: theme.radius
+                                        onClicked: backend.addCheck()
+                                    }
+                                    ListView {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        clip: true
+                                        spacing: 4
+                                        model: backend.checks
+                                        delegate: RowLayout {
+                                            required property int index
+                                            required property string kind
+                                            required property string path
+                                            required property string expected
+                                            width: ListView.view.width
+                                            spacing: 6
+                                            ComboBox {
+                                                model: win.checkKindLabels
+                                                currentIndex: Math.max(0, win.checkKinds.indexOf(kind))
+                                                Layout.preferredWidth: 120
+                                                font.pixelSize: theme.textSize
+                                                Material.roundedScale: theme.radius
+                                                onActivated: backend.setCheck(index, win.checkKinds[currentIndex], pathField.text, expectedField.text)
+                                            }
+                                            TextField {
+                                                id: pathField
+                                                visible: kind !== "status"
+                                                Layout.fillWidth: true
+                                                placeholderText: qsTr("Path")
+                                                font.pixelSize: theme.textSize
+                                                Material.roundedScale: theme.radius
+                                                text: path
+                                                onTextEdited: backend.setCheck(index, kind, text, expectedField.text)
+                                            }
+                                            TextField {
+                                                id: expectedField
+                                                Layout.fillWidth: true
+                                                placeholderText: qsTr("Expected")
+                                                font.pixelSize: theme.textSize
+                                                Material.roundedScale: theme.radius
+                                                text: expected
+                                                onTextEdited: backend.setCheck(index, kind, pathField.text, text)
+                                            }
+                                            Button {
+                                                text: qsTr("Remove")
+                                                flat: true
+                                                font.pixelSize: theme.textSize
+                                                Material.roundedScale: theme.radius
+                                                onClicked: backend.removeCheck(index)
+                                            }
+                                        }
+                                    }
+                                    Label {
+                                        visible: backend.checks.length === 0
+                                        text: qsTr("No checks yet")
+                                        color: theme.colors.muted
+                                        font.pixelSize: theme.textSize
                                     }
                                 }
                             }
@@ -625,6 +850,16 @@ ApplicationWindow {
                                         text: backend.statusText
                                         color: theme.colors.muted
                                         font.pixelSize: theme.textSize
+                                    }
+                                    Label {
+                                        visible: backend.checksPassed + backend.checksFailed > 0
+                                        text: backend.checksFailed === 0
+                                              ? qsTr("%1 checks passed").arg(backend.checksPassed)
+                                              : qsTr("Check failed: %1").arg(backend.checkDetail)
+                                        color: backend.checksFailed === 0 ? theme.colors.green : theme.colors.red
+                                        font.pixelSize: theme.textSize
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
                                     }
                                     Label {
                                         visible: backend.hasResponse
@@ -764,6 +999,18 @@ ApplicationWindow {
         }
 
         Label {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: backend.saveFailed ? saveBanner.top : parent.bottom
+            anchors.margins: 12
+            visible: backend.mockRunning
+            wrapMode: Text.Wrap
+            text: qsTr("Mocking at %1").arg(backend.mockUrl)
+            color: theme.colors.green
+            font.pixelSize: theme.textSize
+        }
+        Label {
+            id: saveBanner
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -925,6 +1172,83 @@ ApplicationWindow {
                 Button {
                     text: qsTr("Quit anyway")
                     DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                    font.pixelSize: theme.textSize
+                    Material.roundedScale: theme.radius
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: runDialog
+        objectName: "runDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        title: qsTr("Run")
+        padding: 24
+        standardButtons: Dialog.NoButton
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        onRejected: backend.stopRun()
+
+        ColumnLayout {
+            implicitWidth: 460
+            implicitHeight: 280
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                Layout.fillWidth: true
+                text: backend.running
+                      ? qsTr("Sending…")
+                      : qsTr("%1 passed, %2 failed").arg(backend.runPassed).arg(backend.runFailed)
+                font.pixelSize: theme.textSize
+                wrapMode: Text.Wrap
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 4
+                model: backend.runRows
+                delegate: RowLayout {
+                    required property var modelData
+                    width: ListView.view.width
+                    spacing: 8
+                    Label {
+                        text: modelData.method
+                        font.bold: true
+                        font.pixelSize: theme.textSize
+                        color: modelData.passed ? theme.colors.green : theme.colors.red
+                        Layout.preferredWidth: 64
+                    }
+                    Label {
+                        text: modelData.name.length ? modelData.name : qsTr("Untitled")
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        font.pixelSize: theme.textSize
+                    }
+                    Label {
+                        text: modelData.passed ? qsTr("OK") : modelData.summary
+                        color: theme.colors.muted
+                        font.pixelSize: theme.textSize
+                        Layout.preferredWidth: 160
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+            DialogButtonBox {
+                Layout.fillWidth: true
+                LayoutMirroring.enabled: win.rightToLeft
+                Button {
+                    text: qsTr("Close")
+                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
                     font.pixelSize: theme.textSize
                     Material.roundedScale: theme.radius
                 }

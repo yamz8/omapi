@@ -16,7 +16,9 @@ Write `{{name}}` in the URL, a header, or the body and set the value under Varia
 | Ctrl+Shift+Backspace | Delete this request |
 | Ctrl+S | Save requests |
 | Ctrl+Up / Ctrl+Down | Previous or next request |
-| Ctrl+1 … 5 | Params, headers, body, auth, or variables |
+| Ctrl+1 … 6 | Params, headers, body, auth, variables, or checks |
+| Ctrl+Shift+Enter | Run every saved request and its checks |
+| Ctrl+M | Start or stop the local mock server |
 | Ctrl+Shift+C | Copy the response |
 | Ctrl+Z | Undo typing |
 | Ctrl+Shift+Z | Redo typing |
