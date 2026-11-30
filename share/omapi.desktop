@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omapi
+Name[da]=Omapi
+Comment=Send HTTP requests and read the responses
+Comment[da]=Send HTTP-forespørgsler og læs svarene
+Exec=omapi
+Icon=omapi
+Terminal=false
+Categories=Network;Development;
+StartupWMClass=omapi

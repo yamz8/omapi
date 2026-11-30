@@ -1,0 +1,24 @@
+# Omapi
+
+Send an HTTP request and read the response. Pick a method and a URL, add headers, a body, or a token, and send it from the keyboard.
+
+![Omapi showing a request and its JSON response](screenshot.png)
+
+Write `{{name}}` in the URL, a header, or the body and set the value under Variables. Those variables are shared by every saved request. Requests are kept in `~/.local/share/omapi/collection.json` on this machine, including tokens, in plain text.
+
+## Shortcuts
+
+| Key | Action |
+| --- | --- |
+| Ctrl+Enter | Send, or cancel the one in flight |
+| Ctrl+N | New request |
+| Ctrl+D | Duplicate the request |
+| Ctrl+Shift+Backspace | Delete this request |
+| Ctrl+S | Save requests |
+| Ctrl+Up / Ctrl+Down | Previous or next request |
+| Ctrl+1 … 5 | Params, headers, body, auth, or variables |
+| Ctrl+Shift+C | Copy the response |
+| Ctrl+Z | Undo typing |
+| Ctrl+Shift+Z | Redo typing |
+| F1, Ctrl+? | Show or hide the shortcuts |
+| Ctrl+Q, Ctrl+W | Quit |
