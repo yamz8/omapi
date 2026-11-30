@@ -31,6 +31,17 @@ target_link_libraries(omapi_tests PRIVATE omapi_core Qt6::Test)
 add_test(NAME omapi_tests COMMAND omapi_tests)
 set_tests_properties(omapi_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
+# Each parallel module ships tests/module_<name>.cpp with its own main.
+# A new file there needs no edit here; src/*.cpp is already picked up above.
+file(GLOB module_tests CONFIGURE_DEPENDS tests/module_*.cpp)
+foreach(test_src ${module_tests})
+  get_filename_component(test_name ${test_src} NAME_WE)
+  add_executable(${test_name} ${test_src})
+  target_link_libraries(${test_name} PRIVATE omapi_core Qt6::Test)
+  add_test(NAME ${test_name} COMMAND ${test_name})
+  set_tests_properties(${test_name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+endforeach()
+
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
