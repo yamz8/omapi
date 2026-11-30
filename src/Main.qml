@@ -50,6 +50,8 @@ ApplicationWindow {
             { keys: "Ctrl+1 … 6", action: qsTr("Params, headers, body, auth, variables, or checks") },
             { keys: "Ctrl+Shift+Enter", action: qsTr("Run all requests") },
             { keys: "Ctrl+M", action: qsTr("Toggle the mock server") },
+            { keys: "Ctrl+Shift+I", action: qsTr("Import a cURL command") },
+            { keys: "Ctrl+Shift+E", action: qsTr("Copy the request as cURL, Python, or JavaScript") },
             { keys: "Ctrl+Shift+C", action: qsTr("Copy the response") },
             { keys: "Ctrl+Z", action: qsTr("Undo typing") },
             { keys: "Ctrl+Shift+Z", action: qsTr("Redo typing") },
@@ -85,6 +87,8 @@ ApplicationWindow {
             return qsTr("Could not fetch a token: %1").arg(backend.errorDetail)
         if (code === "mock")
             return qsTr("Could not start the mock server: %1").arg(backend.errorDetail)
+        if (code === "curl")
+            return qsTr("Could not read that cURL command: %1").arg(backend.errorDetail)
         if (code === "timeout")
             return qsTr("Timed out after %1 seconds").arg(backend.timeoutSeconds.toLocaleString(Qt.locale(translator.language), "f", 0))
         if (code === "too-large")
@@ -213,6 +217,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+Return"; onActivated: win.runAll() }
     Shortcut { sequence: "Ctrl+Shift+Enter"; onActivated: win.runAll() }
     Shortcut { sequence: "Ctrl+M"; onActivated: backend.toggleMock() }
+    Shortcut { sequence: "Ctrl+Shift+I"; onActivated: importDialog.open() }
+    Shortcut { sequence: "Ctrl+Shift+E"; onActivated: exportDialog.open() }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: win.copyResponse() }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+?"; onActivated: help.opened ? help.close() : help.open() }
@@ -893,6 +899,15 @@ ApplicationWindow {
                                 }
 
                                 Label {
+                                    visible: backend.hopsText !== ""
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: backend.hopsText
+                                    color: theme.colors.muted
+                                    font.family: "monospace"
+                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                }
+                                Label {
                                     visible: backend.hasResponse && backend.finalUrl !== ""
                                     Layout.fillWidth: true
                                     elide: Text.ElideMiddle
@@ -1175,6 +1190,104 @@ ApplicationWindow {
                     font.pixelSize: theme.textSize
                     Material.roundedScale: theme.radius
                 }
+            }
+        }
+    }
+
+    Dialog {
+        id: importDialog
+        objectName: "importDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        title: qsTr("Import cURL")
+        padding: 24
+        standardButtons: Dialog.NoButton
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        onOpened: importField.forceActiveFocus()
+        onAccepted: if (backend.importCurlCommand(importField.text)) importField.text = ""
+
+        ColumnLayout {
+            implicitWidth: 480
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            TextArea {
+                id: importField
+                implicitWidth: 440
+                implicitHeight: 120
+                placeholderText: qsTr("cURL command")
+                wrapMode: TextEdit.Wrap
+                font.family: "monospace"
+                font.pixelSize: theme.textSize
+                Material.roundedScale: theme.radius
+                selectByMouse: true
+            }
+            DialogButtonBox {
+                Layout.fillWidth: true
+                LayoutMirroring.enabled: win.rightToLeft
+                Button {
+                    text: qsTr("Cancel")
+                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+                    font.pixelSize: theme.textSize
+                    Material.roundedScale: theme.radius
+                }
+                Button {
+                    text: qsTr("Import")
+                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                    font.pixelSize: theme.textSize
+                    Material.roundedScale: theme.radius
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: exportDialog
+        objectName: "exportDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        title: qsTr("Copy request as")
+        padding: 24
+        standardButtons: Dialog.NoButton
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+
+        ColumnLayout {
+            implicitWidth: 360
+            spacing: 8
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Button {
+                text: qsTr("cURL")
+                Layout.fillWidth: true
+                font.pixelSize: theme.textSize
+                Material.roundedScale: theme.radius
+                onClicked: { backend.copyRequestAs("curl"); exportDialog.close() }
+            }
+            Button {
+                text: qsTr("Python")
+                Layout.fillWidth: true
+                font.pixelSize: theme.textSize
+                Material.roundedScale: theme.radius
+                onClicked: { backend.copyRequestAs("python"); exportDialog.close() }
+            }
+            Button {
+                text: qsTr("JavaScript")
+                Layout.fillWidth: true
+                font.pixelSize: theme.textSize
+                Material.roundedScale: theme.radius
+                onClicked: { backend.copyRequestAs("javascript"); exportDialog.close() }
             }
         }
     }

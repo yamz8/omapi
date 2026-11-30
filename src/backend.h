@@ -47,6 +47,8 @@ struct Request {
 // The collection, the request in progress, and the last response. QML reads
 // state through properties and asks for actions; it does not assemble the HTTP
 // request itself.
+class CookieJar;
+
 class Backend : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int requestCount READ requestCount NOTIFY requestsChanged)
@@ -85,6 +87,7 @@ class Backend : public QAbstractListModel {
     Q_PROPERTY(int elapsedMs READ elapsedMs NOTIFY responseChanged)
     Q_PROPERTY(int sizeBytes READ sizeBytes NOTIFY responseChanged)
     Q_PROPERTY(QString finalUrl READ finalUrl NOTIFY responseChanged)
+    Q_PROPERTY(QString hopsText READ hopsText NOTIFY responseChanged)
     Q_PROPERTY(QString responseBody READ responseBody NOTIFY responseChanged)
     Q_PROPERTY(QString prettyBody READ prettyBody NOTIFY responseChanged)
     Q_PROPERTY(QString responseHeadersText READ responseHeadersText NOTIFY responseChanged)
@@ -156,6 +159,7 @@ public:
     int elapsedMs() const { return m_elapsedMs; }
     int sizeBytes() const { return m_sizeBytes; }
     QString finalUrl() const { return m_finalUrl; }
+    QString hopsText() const { return m_hops.join(QLatin1Char('\n')); }
     QString responseBody() const { return m_body; }
     QString prettyBody() const { return m_pretty; }
     QString responseHeadersText() const { return m_responseHeadersText; }
@@ -216,6 +220,8 @@ public:
     Q_INVOKABLE void sendOrCancel();
     Q_INVOKABLE bool saveNow();
     Q_INVOKABLE void copyToClipboard(const QString &text);
+    Q_INVOKABLE bool importCurlCommand(const QString &command);
+    Q_INVOKABLE void copyRequestAs(const QString &kind);
 
 signals:
     void requestsChanged();
@@ -252,6 +258,7 @@ private:
     void runNext();
     void finishRunStep(bool passed, const QString &summary);
     void applyChecks();
+    void dispatch(const QNetworkRequest &request, const QByteArray &method, const QByteArray &body);
     QString substitute(const QString &input, QStringList *missing) const;
     QJsonObject toJson() const;
     bool readCollection(const QByteArray &bytes);
@@ -285,6 +292,11 @@ private:
     int m_elapsedMs = 0;
     int m_sizeBytes = 0;
     QString m_finalUrl;
+    QStringList m_hops;
+    QNetworkRequest m_pendingRequest;
+    QByteArray m_pendingMethod;
+    QByteArray m_pendingBody;
+    int m_hopCount = 0;
     QString m_body;
     QString m_pretty;
     QString m_responseHeadersText;
@@ -310,4 +322,5 @@ private:
     bool m_mockRunning = false;
     QString m_mockUrl;
     MockServer m_mock;
+    CookieJar *m_cookies = nullptr;
 };

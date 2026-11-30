@@ -2,6 +2,8 @@
 
 #include "auth.h"
 #include "body.h"
+#include "cookies.h"
+#include "curl.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -231,6 +233,11 @@ Backend::Backend(const QString &storageFile, QObject *parent)
     m_file = storageFile;
     if (m_file.isEmpty())
         m_file = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/collection.json");
+    // The jar is owned by the access manager. An empty path is refused by
+    // save(), so the look harness cannot write the user's cookies.
+    m_cookies = new CookieJar(m_persist ? QFileInfo(m_file).absolutePath() + QStringLiteral("/cookies.json") : QString());
+    m_cookies->load();
+    m_nam.setCookieJar(m_cookies);
     load();
 }
 
@@ -689,9 +696,11 @@ void Backend::send() {
     }
 
     QNetworkRequest network(url);
+    // Manual so each hop can be shown. Following them here, one reply at a
+    // time, keeps the GUI thread free. followRedirects() waits, so the window
+    // does not call it.
     network.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                         QVariant::fromValue(QNetworkRequest::NoLessSafeRedirectPolicy));
-    network.setMaximumRedirectsAllowed(8);
+                         QVariant::fromValue(QNetworkRequest::ManualRedirectPolicy));
 
     bool hasContentType = false;
     bool hasUserAgent = false;
@@ -758,16 +767,26 @@ void Backend::send() {
     m_timedOut = false;
     m_tooLarge = false;
     m_cancelQuiet = false;
+    m_hops.clear();
+    m_hopCount = 0;
     m_elapsed.start();
-    m_reply = m_nam.sendCustomRequest(network, request.method.toUtf8(), body);
+    dispatch(network, request.method.toUtf8(), body);
+}
+
+void Backend::dispatch(const QNetworkRequest &request, const QByteArray &method, const QByteArray &body) {
+    m_pendingRequest = request;
+    m_pendingMethod = method;
+    m_pendingBody = body;
+    m_reply = m_nam.sendCustomRequest(request, method, body);
     if (!m_reply) {
         setError(QStringLiteral("network"), QStringLiteral("Could not start the request"));
         return;
     }
-    m_busy = true;
-    emit busyChanged();
+    if (!m_busy) {
+        m_busy = true;
+        emit busyChanged();
+    }
     m_timeout.start(m_timeoutMs);
-
     connect(m_reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
         if ((received > kMaxBody || total > kMaxBody) && m_reply && !m_tooLarge) {
             m_tooLarge = true;
@@ -818,6 +837,35 @@ void Backend::onFinished() {
         return;
     }
 
+    const int redirectStatus = statusValue.toInt();
+    const bool redirect = redirectStatus == 301 || redirectStatus == 302 || redirectStatus == 303
+        || redirectStatus == 307 || redirectStatus == 308;
+    QUrl location = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+    if (!location.isValid() || location.isEmpty()) {
+        const QByteArray raw = reply->rawHeader("Location").trimmed();
+        if (!raw.isEmpty())
+            location = QUrl::fromEncoded(raw, QUrl::TolerantMode);
+    }
+    if (location.isRelative())
+        location = reply->url().resolved(location);
+    if (redirect && location.isValid() && !location.isEmpty() && m_hopCount < 8) {
+        m_hops.append(QString::number(redirectStatus) + QLatin1Char(' ') + reply->url().toString(QUrl::FullyEncoded));
+        QNetworkRequest next = m_pendingRequest;
+        next.setUrl(location);
+        QByteArray method = m_pendingMethod;
+        QByteArray body = m_pendingBody;
+        // 301, 302, and 303 become GET, as browsers do. 307 and 308 keep the body.
+        if (method != "HEAD" && method != "GET" && (redirectStatus == 301 || redirectStatus == 302 || redirectStatus == 303)) {
+            method = "GET";
+            body.clear();
+            next.setRawHeader("Content-Type", QByteArray());
+        }
+        ++m_hopCount;
+        m_busy = true;
+        dispatch(next, method, body);
+        return;
+    }
+
     const QByteArray bytes = reply->readAll();
     if (bytes.size() > kMaxBody) {
         setError(QStringLiteral("too-large"), {});
@@ -856,6 +904,8 @@ void Backend::onFinished() {
     m_hasResponse = true;
     clearError();
     applyChecks();
+    if (m_cookies)
+        m_cookies->save();
     emit responseChanged();
     if (m_running) {
         finishRunStep(m_checksFailed == 0, m_checksFailed == 0 ? QString() : m_checkDetail);
@@ -1062,6 +1112,44 @@ void Backend::copyToClipboard(const QString &text) {
     m_copiedTimer.start();
 }
 
+bool Backend::importCurlCommand(const QString &command) {
+    const CurlImport imported = importCurl(command);
+    if (!imported.error.isEmpty()) {
+        setError(QStringLiteral("curl"), imported.error);
+        return false;
+    }
+    addRequest();
+    if (!hasCurrent())
+        return false;
+    const QString id = m_requests[m_current].id;
+    m_requests[m_current] = imported.request;
+    m_requests[m_current].id = id;
+    if (m_requests[m_current].name.isEmpty())
+        m_requests[m_current].name = m_requests[m_current].url;
+    const QModelIndex idx = index(m_current);
+    emit dataChanged(idx, idx);
+    loadEditors();
+    emit currentChanged();
+    emit urlChanged();
+    emit checksChanged();
+    clearError();
+    scheduleSave();
+    return true;
+}
+
+void Backend::copyRequestAs(const QString &kind) {
+    if (!hasCurrent())
+        return;
+    commitEditors();
+    const Request &request = m_requests.at(m_current);
+    if (kind == QLatin1String("python"))
+        copyToClipboard(exportPython(request));
+    else if (kind == QLatin1String("javascript"))
+        copyToClipboard(exportJavaScript(request));
+    else
+        copyToClipboard(exportCurl(request));
+}
+
 void Backend::load() {
     if (!QFile::exists(m_file))
         return;
@@ -1203,6 +1291,8 @@ void Backend::clearResponse() {
     m_elapsedMs = 0;
     m_sizeBytes = 0;
     m_finalUrl.clear();
+    m_hops.clear();
+    m_hopCount = 0;
     m_body.clear();
     m_pretty.clear();
     m_responseHeadersText.clear();
