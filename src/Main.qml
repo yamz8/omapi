@@ -27,6 +27,9 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     property int editorTab: 0
     property int responseTab: 0
+    // Set when the split handle is dragged, so a later row does not snap the
+    // panes back. Switching tabs clears it: body wants room, a list does not.
+    property bool editorSizedByUser: false
     property bool applying: false
     property bool forceQuit: false
 
@@ -248,11 +251,50 @@ ApplicationWindow {
         backend.copyToClipboard(responseText)
     }
 
+    // A list sizes to its rows. Body and auth ask for room, and the handle can
+    // still give them more. Capped so a long list scrolls instead of hiding
+    // the response.
+    readonly property int editorPreferred: {
+        const floor = 72
+        const cap = 280
+        if (editorTab === 2)
+            return 280
+        if (editorTab === 3)
+            return Math.max(floor, Math.min(cap, authColumn.implicitHeight))
+        if (editorTab === 0)
+            return Math.max(floor, Math.min(cap, paramsEditor.fittedHeight))
+        if (editorTab === 1)
+            return Math.max(floor, Math.min(cap, headersEditor.fittedHeight))
+        if (editorTab === 4)
+            return Math.max(floor, Math.min(cap, variablesNote.implicitHeight + 8 + variablesEditor.fittedHeight))
+        return Math.max(floor, Math.min(cap, checksNote.implicitHeight + 40 + checksList.contentHeight))
+    }
+
+    function fitEditor() {
+        if (editorSizedByUser)
+            return
+        editorPane.SplitView.preferredHeight = editorPreferred
+    }
+
     function toggleHistory() {
         if (historyPane.opened)
             historyPane.close()
         else
             historyPane.open()
+    }
+
+    // Open beside the button, into the editor, not over the request names.
+    // A menu wider than the pane would otherwise cover the list or leave the window.
+    function openMenu() {
+        const menuWidth = Math.max(appMenu.implicitWidth, 500)
+        const menuHeight = Math.max(appMenu.implicitHeight, 360)
+        const origin = menuButton.mapToItem(Overlay.overlay, win.rightToLeft ? 0 : menuButton.width, menuButton.height)
+        let x = win.rightToLeft ? origin.x - menuWidth : origin.x
+        x = Math.max(8, Math.min(x, Overlay.overlay.width - menuWidth - 8))
+        let y = origin.y - menuButton.height
+        if (y + menuHeight > Overlay.overlay.height - 8)
+            y = Math.max(8, Overlay.overlay.height - menuHeight - 8)
+        appMenu.popup(Overlay.overlay, x, y)
     }
 
     function runAll() {
@@ -320,7 +362,14 @@ ApplicationWindow {
     Component.onCompleted: {
         reloadFields()
         reloadFolderChoices()
+        fitEditor()
     }
+
+    onEditorTabChanged: {
+        editorSizedByUser = false
+        fitEditor()
+    }
+    onEditorPreferredChanged: fitEditor()
 
     Connections {
         target: backend
@@ -375,6 +424,15 @@ ApplicationWindow {
                             font.pixelSize: theme.textSize
                             Material.roundedScale: theme.radius
                             onClicked: deleteFolderDialog.open()
+                        }
+                        Button {
+                            id: menuButton
+                            objectName: "menuButton"
+                            text: qsTr("Menu")
+                            flat: true
+                            font.pixelSize: theme.textSize
+                            Material.roundedScale: theme.radius
+                            onClicked: win.openMenu()
                         }
                     }
                     RowLayout {
@@ -610,14 +668,39 @@ ApplicationWindow {
                             }
                         }
 
-                        StackLayout {
+                        // The editor and the response share the leftover height. A list
+                        // stays as tall as its rows; drag the handle to give the body more.
+                        SplitView {
+                            id: editorSplit
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 200
-                            Layout.maximumHeight: 240
+                            Layout.fillHeight: true
+                            orientation: Qt.Vertical
+                            onResizingChanged: if (resizing) win.editorSizedByUser = true
+                            handle: Rectangle {
+                                id: splitHandle
+                                implicitWidth: editorSplit.width
+                                implicitHeight: 8
+                                color: "transparent"
+                                Rectangle {
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed ? 3 : 1
+                                    color: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed
+                                           ? theme.accent : theme.colors.selection
+                                }
+                            }
+
+                        StackLayout {
+                            id: editorPane
+                            SplitView.fillWidth: true
+                            SplitView.minimumHeight: 72
+                            SplitView.preferredHeight: 120
                             currentIndex: win.editorTab
 
                             Item {
                                 PairEditor {
+                                    id: paramsEditor
                                     anchors.fill: parent
                                     pairModel: backend.params
                                     keyPlaceholder: qsTr("Name")
@@ -626,6 +709,7 @@ ApplicationWindow {
                             }
                             Item {
                                 PairEditor {
+                                    id: headersEditor
                                     anchors.fill: parent
                                     pairModel: backend.headers
                                 }
@@ -695,6 +779,7 @@ ApplicationWindow {
                             }
                             Item {
                                 ColumnLayout {
+                                    id: authColumn
                                     anchors.fill: parent
                                     spacing: 8
                                     ComboBox {
@@ -840,6 +925,7 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     spacing: 8
                                     Label {
+                                        id: variablesNote
                                         Layout.fillWidth: true
                                         wrapMode: Text.Wrap
                                         text: qsTr("Shared by every request. Write {{name}} in the URL, headers, or body.")
@@ -847,6 +933,7 @@ ApplicationWindow {
                                         font.pixelSize: theme.textSize
                                     }
                                     PairEditor {
+                                        id: variablesEditor
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         pairModel: backend.variables
@@ -858,6 +945,7 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     spacing: 8
                                     Label {
+                                        id: checksNote
                                         Layout.fillWidth: true
                                         wrapMode: Text.Wrap
                                         text: qsTr("Checked after each send.")
@@ -872,6 +960,7 @@ ApplicationWindow {
                                         onClicked: backend.addCheck()
                                     }
                                     ListView {
+                                        id: checksList
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         clip: true
@@ -931,9 +1020,9 @@ ApplicationWindow {
                         }
 
                         Rectangle {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Layout.preferredHeight: 240
+                            SplitView.fillWidth: true
+                            SplitView.fillHeight: true
+                            SplitView.minimumHeight: 140
                             radius: Math.min(4, theme.radius)
                             color: "transparent"
                             border.color: theme.colors.selection
@@ -1111,6 +1200,7 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
@@ -1157,6 +1247,7 @@ ApplicationWindow {
         focus: true
         padding: 24
         width: Math.min(560, win.width - 64)
+        height: Math.min(helpColumn.implicitHeight + topPadding + bottomPadding, win.height - 48)
         Material.roundedScale: theme.radius
         background: Rectangle {
             color: theme.background
@@ -1164,40 +1255,148 @@ ApplicationWindow {
             radius: theme.radius
         }
 
-        ColumnLayout {
-            id: helpColumn
-            implicitWidth: Math.min(512, win.width - 112)
-            spacing: 10
-            LayoutMirroring.enabled: win.rightToLeft
-            LayoutMirroring.childrenInherit: true
-
-            Label {
-                text: qsTr("Shortcuts")
-                font.bold: true
-                font.pixelSize: theme.textSize + 2
+        contentItem: Flickable {
+            id: helpFlick
+            clip: true
+            contentWidth: width
+            contentHeight: helpColumn.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ScrollBar {
+                id: helpBar
+                policy: helpBar.size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                contentItem: Rectangle {
+                    implicitWidth: 6
+                    radius: 3
+                    color: theme.foreground
+                    opacity: helpBar.active ? 0.9 : 0.45
+                }
             }
-            Repeater {
-                model: win.shortcuts
-                delegate: RowLayout {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    spacing: 16
-                    Label {
-                        Layout.preferredWidth: 210
-                        text: modelData.keys
-                        color: theme.accent
-                        font.bold: true
-                        font.pixelSize: theme.textSize
-                        elide: Text.ElideRight
-                    }
-                    Label {
+
+            ColumnLayout {
+                id: helpColumn
+                width: Math.max(0, helpFlick.width - 12)
+                spacing: 6
+                LayoutMirroring.enabled: win.rightToLeft
+                LayoutMirroring.childrenInherit: true
+
+                Label {
+                    text: qsTr("Shortcuts")
+                    font.bold: true
+                    font.pixelSize: theme.textSize + 2
+                }
+                Repeater {
+                    model: win.shortcuts
+                    delegate: RowLayout {
+                        required property var modelData
                         Layout.fillWidth: true
-                        text: modelData.action
-                        wrapMode: Text.Wrap
-                        font.pixelSize: theme.textSize
+                        spacing: 16
+                        Label {
+                            Layout.preferredWidth: 210
+                            text: modelData.keys
+                            color: theme.accent
+                            font.bold: true
+                            font.pixelSize: theme.textSize
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.action
+                            wrapMode: Text.Wrap
+                            font.pixelSize: theme.textSize
+                        }
                     }
                 }
             }
+        }
+    }
+
+    component ShortcutMenuItem: MenuItem {
+        id: item
+        property string keys: ""
+        font.pixelSize: theme.textSize
+        leftPadding: 16
+        rightPadding: 16
+        contentItem: RowLayout {
+            LayoutMirroring.enabled: win.rightToLeft
+            spacing: 16
+            Label {
+                text: item.text
+                font: item.font
+                color: item.enabled ? theme.foreground : theme.colors.muted
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+            }
+            Label {
+                text: item.keys
+                font: item.font
+                color: theme.colors.muted
+                visible: item.keys.length > 0
+            }
+        }
+    }
+
+    Menu {
+        id: appMenu
+        objectName: "appMenu"
+        font.pixelSize: theme.textSize
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            implicitWidth: 500
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+
+        ShortcutMenuItem {
+            text: qsTr("Import cURL")
+            keys: "Ctrl+Shift+I"
+            onTriggered: importDialog.open()
+        }
+        ShortcutMenuItem {
+            text: qsTr("Import Postman")
+            keys: "Ctrl+Shift+O"
+            onTriggered: postmanImportDialog.open()
+        }
+        MenuSeparator {}
+        ShortcutMenuItem {
+            text: qsTr("Export Postman")
+            keys: "Ctrl+Shift+P"
+            onTriggered: postmanExportDialog.open()
+        }
+        ShortcutMenuItem {
+            text: qsTr("Export Markdown")
+            keys: "Ctrl+Shift+K"
+            onTriggered: docsExportDialog.open()
+        }
+        ShortcutMenuItem {
+            text: qsTr("Copy request as")
+            keys: "Ctrl+Shift+E"
+            enabled: backend.currentIndex >= 0
+            onTriggered: exportDialog.open()
+        }
+        MenuSeparator {}
+        ShortcutMenuItem {
+            text: qsTr("History")
+            keys: "Ctrl+Shift+H"
+            onTriggered: win.toggleHistory()
+        }
+        ShortcutMenuItem {
+            text: qsTr("Run all requests")
+            keys: "Ctrl+Shift+Enter"
+            enabled: backend.requestCount > 0
+            onTriggered: win.runAll()
+        }
+        ShortcutMenuItem {
+            text: backend.mockRunning ? qsTr("Stop mock server") : qsTr("Start mock server")
+            keys: "Ctrl+M"
+            onTriggered: backend.toggleMock()
+        }
+        MenuSeparator {}
+        ShortcutMenuItem {
+            text: qsTr("Shortcuts")
+            keys: "F1"
+            onTriggered: help.open()
         }
     }
 

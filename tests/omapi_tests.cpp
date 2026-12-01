@@ -692,10 +692,16 @@ private slots:
         QCOMPARE(button->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
                  theme.accentForeground());
 
+        auto *menuButton = item(window->contentItem(), "menuButton");
+        QVERIFY(menuButton);
+        QVERIFY(menuButton->isVisible());
+
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
         QTest::keyClick(window, Qt::Key_F1);
         QTRY_VERIFY(help->property("opened").toBool());
+        QTRY_VERIFY(help->property("height").toDouble() > 0);
+        QTRY_VERIFY(help->property("height").toDouble() <= window->height() - 32);
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());

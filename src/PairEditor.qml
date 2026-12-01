@@ -12,7 +12,12 @@ ColumnLayout {
     property string keyPlaceholder: qsTr("Name")
     property string valuePlaceholder: qsTr("Value")
 
+    // The rows, not the space the list is stretched into. The window uses this
+    // so one parameter does not reserve a blank band above the response.
+    readonly property int fittedHeight: addRow.implicitHeight + spacing + list.contentHeight
+
     RowLayout {
+        id: addRow
         Layout.fillWidth: true
         Button {
             text: qsTr("Add")
