@@ -267,7 +267,8 @@ ApplicationWindow {
             return Math.max(floor, Math.min(cap, headersEditor.fittedHeight))
         if (editorTab === 4)
             return Math.max(floor, Math.min(cap, variablesNote.implicitHeight + 8 + variablesEditor.fittedHeight))
-        return Math.max(floor, Math.min(cap, checksNote.implicitHeight + 40 + checksList.contentHeight))
+        const checksBody = backend.checks.length === 0 ? checksEmpty.implicitHeight : checksList.contentHeight
+        return Math.max(floor, Math.min(cap, checksNote.implicitHeight + checksAdd.implicitHeight + checksBody + 24))
     }
 
     function fitEditor() {
@@ -283,15 +284,16 @@ ApplicationWindow {
             historyPane.open()
     }
 
-    // Open beside the button, into the editor, not over the request names.
-    // A menu wider than the pane would otherwise cover the list or leave the window.
+    // Open into the editor, below the environment bar. Starting at the button
+    // cut through that bar and left Add sticking out of the menu.
     function openMenu() {
-        const menuWidth = Math.max(appMenu.implicitWidth, 500)
+        const menuWidth = Math.max(appMenu.implicitWidth, 440)
         const menuHeight = Math.max(appMenu.implicitHeight, 360)
-        const origin = menuButton.mapToItem(Overlay.overlay, win.rightToLeft ? 0 : menuButton.width, menuButton.height)
+        const origin = menuButton.mapToItem(Overlay.overlay, win.rightToLeft ? 0 : menuButton.width, 0)
+        const belowBar = environmentBar.mapToItem(Overlay.overlay, 0, environmentBar.height).y + 8
         let x = win.rightToLeft ? origin.x - menuWidth : origin.x
         x = Math.max(8, Math.min(x, Overlay.overlay.width - menuWidth - 8))
-        let y = origin.y - menuButton.height
+        let y = Math.max(menuButton.mapToItem(Overlay.overlay, 0, menuButton.height).y, belowBar)
         if (y + menuHeight > Overlay.overlay.height - 8)
             y = Math.max(8, Overlay.overlay.height - menuHeight - 8)
         appMenu.popup(Overlay.overlay, x, y)
@@ -679,20 +681,31 @@ ApplicationWindow {
                             handle: Rectangle {
                                 id: splitHandle
                                 implicitWidth: editorSplit.width
-                                implicitHeight: 8
+                                implicitHeight: 12
                                 color: "transparent"
+                                // A line you can see, and a grip so it reads as a handle
+                                // rather than the response border.
                                 Rectangle {
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
-                                    height: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed ? 3 : 1
+                                    height: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed ? 3 : 2
                                     color: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed
-                                           ? theme.accent : theme.colors.selection
+                                           ? theme.accent : theme.colors.muted
+                                }
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 36
+                                    height: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed ? 6 : 4
+                                    radius: Math.min(2, theme.radius)
+                                    color: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed
+                                           ? theme.accent : theme.foreground
                                 }
                             }
 
                         StackLayout {
                             id: editorPane
+                            clip: true
                             SplitView.fillWidth: true
                             SplitView.minimumHeight: 72
                             SplitView.preferredHeight: 120
@@ -953,14 +966,23 @@ ApplicationWindow {
                                         font.pixelSize: theme.textSize
                                     }
                                     Button {
+                                        id: checksAdd
                                         text: qsTr("Add")
                                         flat: true
                                         font.pixelSize: theme.textSize
                                         Material.roundedScale: theme.radius
                                         onClicked: backend.addCheck()
                                     }
+                                    Label {
+                                        id: checksEmpty
+                                        visible: backend.checks.length === 0
+                                        text: qsTr("No checks yet")
+                                        color: theme.colors.muted
+                                        font.pixelSize: theme.textSize
+                                    }
                                     ListView {
                                         id: checksList
+                                        visible: backend.checks.length > 0
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         clip: true
@@ -1008,12 +1030,6 @@ ApplicationWindow {
                                                 onClicked: backend.removeCheck(index)
                                             }
                                         }
-                                    }
-                                    Label {
-                                        visible: backend.checks.length === 0
-                                        text: qsTr("No checks yet")
-                                        color: theme.colors.muted
-                                        font.pixelSize: theme.textSize
                                     }
                                 }
                             }
@@ -1342,7 +1358,7 @@ ApplicationWindow {
         font.pixelSize: theme.textSize
         Material.roundedScale: theme.radius
         background: Rectangle {
-            implicitWidth: 500
+            implicitWidth: 440
             color: theme.background
             border.color: theme.colors.selection
             radius: theme.radius
