@@ -57,6 +57,7 @@ ApplicationWindow {
             { keys: "Ctrl+Shift+E", action: qsTr("Copy the request as cURL, Python, or JavaScript") },
             { keys: "Ctrl+Shift+G", action: qsTr("Focus the environment list") },
             { keys: "Ctrl+Shift+C", action: qsTr("Copy the response") },
+            { keys: "Ctrl+Shift+H", action: qsTr("Show or hide history") },
             { keys: "Ctrl+Z", action: qsTr("Undo typing") },
             { keys: "Ctrl+Shift+Z", action: qsTr("Redo typing") },
             { keys: "F1, Ctrl+?", action: qsTr("Show or hide the shortcuts") },
@@ -203,6 +204,13 @@ ApplicationWindow {
         backend.copyToClipboard(responseText)
     }
 
+    function toggleHistory() {
+        if (historyPane.opened)
+            historyPane.close()
+        else
+            historyPane.open()
+    }
+
     function runAll() {
         runDialog.open()
         backend.runAll()
@@ -232,6 +240,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+E"; onActivated: exportDialog.open() }
     Shortcut { sequence: "Ctrl+Shift+G"; onActivated: environmentBar.focusEnvironment() }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: win.copyResponse() }
+    Shortcut { sequence: "Ctrl+Shift+H"; context: Qt.ApplicationShortcut; onActivated: win.toggleHistory() }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+?"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: win.quit() }
@@ -1080,6 +1089,12 @@ ApplicationWindow {
             color: theme.colors.red
             font.pixelSize: theme.textSize
         }
+    }
+
+    HistoryPane {
+        id: historyPane
+        windowWidth: win.width
+        windowHeight: win.height
     }
 
     Popup {

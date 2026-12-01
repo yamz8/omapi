@@ -6,7 +6,7 @@ Send an HTTP request and read the response. Pick a method and a URL, add headers
 
 Write `{{name}}` in the URL, a header, or the body and set the value under Variables. Those variables are shared by every saved request. An environment above the editor overrides them on the next send and is saved with the requests; None uses only the shared variables. Requests are kept in `~/.local/share/omapi/collection.json` on this machine, including tokens, in plain text.
 
-Ctrl+Shift+O imports a Postman collection in place of the saved requests. A folder is kept in the name, as `Folder / Name`, and the collection's variables replace the shared ones. Ctrl+Shift+P writes the requests back out, and Ctrl+Shift+K writes them as Markdown.
+Ctrl+Shift+O imports a Postman collection in place of the saved requests. A folder is kept in the name, as `Folder / Name`, and the collection's variables replace the shared ones. Ctrl+Shift+P writes the requests back out, and Ctrl+Shift+K writes them as Markdown. Each send is appended to `history.json` beside the collection. Ctrl+Shift+H lists them, newest first.
 
 ## Shortcuts
 
@@ -28,6 +28,7 @@ Ctrl+Shift+O imports a Postman collection in place of the saved requests. A fold
 | Ctrl+Shift+E | Copy the request as cURL, Python, or JavaScript |
 | Ctrl+Shift+G | Focus the environment list |
 | Ctrl+Shift+C | Copy the response |
+| Ctrl+Shift+H | Show or hide history |
 | Ctrl+Z | Undo typing |
 | Ctrl+Shift+Z | Redo typing |
 | F1, Ctrl+? | Show or hide the shortcuts |
