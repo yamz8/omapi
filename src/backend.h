@@ -9,6 +9,7 @@
 #include <QNetworkReply>
 #include <QPointer>
 #include <QTimer>
+#include <QVariant>
 #include <QVector>
 
 #include "checks.h"
@@ -19,6 +20,9 @@
 // open; everything else lives here so a switch cannot lose an edit.
 struct Request {
     QString id;
+    // Empty when the request sits at the root. Saved only when set, so a
+    // version 1 file that never grouped requests still round-trips.
+    QString folderId;
     QString name;
     QString method = QStringLiteral("GET");
     QString url;
@@ -44,6 +48,16 @@ struct Request {
     QVector<Check> checks;
 };
 
+// Flat on purpose. The file stores {id, name, parentId} so a version 1
+// collection that has no folders still loads. An empty parentId is the root.
+// CollectionNode is the nested shape other modules already walk; the window
+// only ever shows one level.
+struct Folder {
+    QString id;
+    QString name;
+    QString parentId;
+};
+
 // The collection, the request in progress, and the last response. QML reads
 // state through properties and asks for actions; it does not assemble the HTTP
 // request itself.
@@ -52,6 +66,13 @@ class CookieJar;
 class Backend : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int requestCount READ requestCount NOTIFY requestsChanged)
+    Q_PROPERTY(int folderCount READ folderCount NOTIFY foldersChanged)
+    Q_PROPERTY(QVariantList folders READ folders NOTIFY foldersChanged)
+    Q_PROPERTY(QString currentFolderId READ currentFolderId NOTIFY currentFolderIdChanged)
+    Q_PROPERTY(QString currentFolderName READ currentFolderName NOTIFY currentFolderIdChanged)
+    Q_PROPERTY(QString currentRequestId READ currentRequestId NOTIFY currentIndexChanged)
+    Q_PROPERTY(QString currentRequestFolderId READ currentRequestFolderId NOTIFY currentChanged)
+    Q_PROPERTY(QVariantList requestSummaries READ requestSummaries NOTIFY requestsChanged)
     Q_PROPERTY(int currentIndex READ currentIndex WRITE setCurrentIndex NOTIFY currentIndexChanged)
     Q_PROPERTY(QString name READ name WRITE setName NOTIFY currentChanged)
     Q_PROPERTY(QString method READ method WRITE setMethod NOTIFY currentChanged)
@@ -119,6 +140,13 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int requestCount() const { return m_requests.size(); }
+    int folderCount() const { return m_folders.size(); }
+    QVariantList folders() const;
+    QString currentFolderId() const { return m_currentFolderId; }
+    QString currentFolderName() const;
+    QString currentRequestId() const { return hasCurrent() ? m_requests.at(m_current).id : QString(); }
+    QString currentRequestFolderId() const { return hasCurrent() ? m_requests.at(m_current).folderId : QString(); }
+    QVariantList requestSummaries() const;
     int currentIndex() const { return m_current; }
     void setCurrentIndex(int index);
 
@@ -213,6 +241,16 @@ public:
     Q_INVOKABLE int addRequest();
     Q_INVOKABLE void duplicateRequest();
     Q_INVOKABLE void deleteRequest();
+    // A new folder is a child of the one open now. An empty name is kept: the
+    // window shows it as untitled, the same way a request with no name does.
+    Q_INVOKABLE QString addFolder();
+    Q_INVOKABLE QString addFolder(const QString &name);
+    Q_INVOKABLE void openFolder(const QString &id);
+    Q_INVOKABLE void folderUp();
+    Q_INVOKABLE void setRequestFolder(const QString &requestId, const QString &folderId);
+    // The folder goes away. Requests and child folders move up to its parent,
+    // so deleting one cannot drop a request out of the list.
+    Q_INVOKABLE void deleteFolder(const QString &id);
     Q_INVOKABLE void selectNext();
     Q_INVOKABLE void selectPrevious();
     Q_INVOKABLE void send();
@@ -225,6 +263,8 @@ public:
 
 signals:
     void requestsChanged();
+    void foldersChanged();
+    void currentFolderIdChanged();
     void currentIndexChanged();
     void currentChanged();
     void urlChanged();
@@ -239,9 +279,14 @@ signals:
     void mockChanged();
 
 private:
-    enum Roles { NameRole = Qt::UserRole + 1, MethodRole };
+    enum Roles { NameRole = Qt::UserRole + 1, MethodRole, IdRole, FolderIdRole };
 
     bool hasCurrent() const { return m_current >= 0 && m_current < m_requests.size(); }
+    int folderIndex(const QString &id) const;
+    int requestIndexById(const QString &id) const;
+    void setCurrentFolder(const QString &id);
+    bool containsFolder(const QString &id) const;
+    QVector<int> indexesInCurrentFolder() const;
     void load();
     void loadDemo();
     void scheduleSave();
@@ -267,6 +312,8 @@ private:
     bool m_persist = true;
     bool m_blockSave = false;
     QVector<Request> m_requests;
+    QVector<Folder> m_folders;
+    QString m_currentFolderId;
     int m_current = -1;
     PairModel *m_params;
     PairModel *m_headers;
