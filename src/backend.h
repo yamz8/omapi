@@ -243,6 +243,9 @@ public:
     Q_INVOKABLE void copyToClipboard(const QString &text);
     Q_INVOKABLE bool importCurlCommand(const QString &command);
     Q_INVOKABLE void copyRequestAs(const QString &kind);
+    Q_INVOKABLE bool importPostmanFile(const QString &path);
+    Q_INVOKABLE bool exportPostmanFile(const QString &path);
+    Q_INVOKABLE bool exportDocsFile(const QString &path);
 
 signals:
     void requestsChanged();
@@ -295,6 +298,7 @@ private:
     void commitEnvironmentEditor();
     QString freshEnvironmentName() const;
     void readEnvironments(const QJsonObject &root);
+    bool writeFile(const QString &path, const QByteArray &bytes);
 
     QString m_file;
     bool m_persist = true;

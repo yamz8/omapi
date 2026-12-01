@@ -51,6 +51,9 @@ ApplicationWindow {
             { keys: "Ctrl+Shift+Enter", action: qsTr("Run all requests") },
             { keys: "Ctrl+M", action: qsTr("Toggle the mock server") },
             { keys: "Ctrl+Shift+I", action: qsTr("Import a cURL command") },
+            { keys: "Ctrl+Shift+O", action: qsTr("Import a Postman collection") },
+            { keys: "Ctrl+Shift+P", action: qsTr("Export a Postman collection") },
+            { keys: "Ctrl+Shift+K", action: qsTr("Export a Markdown document") },
             { keys: "Ctrl+Shift+E", action: qsTr("Copy the request as cURL, Python, or JavaScript") },
             { keys: "Ctrl+Shift+G", action: qsTr("Focus the environment list") },
             { keys: "Ctrl+Shift+C", action: qsTr("Copy the response") },
@@ -90,6 +93,10 @@ ApplicationWindow {
             return qsTr("Could not start the mock server: %1").arg(backend.errorDetail)
         if (code === "curl")
             return qsTr("Could not read that cURL command: %1").arg(backend.errorDetail)
+        if (code === "postman")
+            return qsTr("Could not read that Postman collection: %1").arg(backend.errorDetail)
+        if (code === "export")
+            return qsTr("Could not write that file: %1").arg(backend.errorDetail)
         if (code === "timeout")
             return qsTr("Timed out after %1 seconds").arg(backend.timeoutSeconds.toLocaleString(Qt.locale(translator.language), "f", 0))
         if (code === "too-large")
@@ -219,6 +226,9 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+Enter"; onActivated: win.runAll() }
     Shortcut { sequence: "Ctrl+M"; onActivated: backend.toggleMock() }
     Shortcut { sequence: "Ctrl+Shift+I"; onActivated: importDialog.open() }
+    Shortcut { sequence: "Ctrl+Shift+O"; onActivated: postmanImportDialog.open() }
+    Shortcut { sequence: "Ctrl+Shift+P"; onActivated: postmanExportDialog.open() }
+    Shortcut { sequence: "Ctrl+Shift+K"; onActivated: docsExportDialog.open() }
     Shortcut { sequence: "Ctrl+Shift+E"; onActivated: exportDialog.open() }
     Shortcut { sequence: "Ctrl+Shift+G"; onActivated: environmentBar.focusEnvironment() }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: win.copyResponse() }
@@ -389,6 +399,7 @@ ApplicationWindow {
 
                 Item {
                     Label {
+                        id: emptyHint
                         objectName: "emptyHint"
                         anchors.centerIn: parent
                         width: Math.min(420, parent.width - 64)
@@ -397,6 +408,19 @@ ApplicationWindow {
                         text: qsTr("Press Ctrl+N to add a request")
                         color: theme.colors.muted
                         font.pixelSize: theme.textSize + 2
+                    }
+                    Label {
+                        objectName: "emptyError"
+                        anchors.top: emptyHint.bottom
+                        anchors.topMargin: 16
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Math.min(420, parent.width - 64)
+                        visible: win.errorText !== ""
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: win.errorText
+                        color: theme.colors.red
+                        font.pixelSize: theme.textSize
                     }
                 }
 
@@ -1387,5 +1411,33 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    PostmanDialog {
+        id: postmanImportDialog
+        objectName: "postmanImportDialog"
+        title: qsTr("Import Postman")
+        placeholder: qsTr("File path")
+        acceptText: qsTr("Import")
+        note: qsTr("Replaces the saved requests and variables.")
+        onAccepted: backend.importPostmanFile(path)
+    }
+
+    PostmanDialog {
+        id: postmanExportDialog
+        objectName: "postmanExportDialog"
+        title: qsTr("Export Postman")
+        placeholder: qsTr("File path")
+        acceptText: qsTr("Export")
+        onAccepted: backend.exportPostmanFile(path)
+    }
+
+    PostmanDialog {
+        id: docsExportDialog
+        objectName: "docsExportDialog"
+        title: qsTr("Export Markdown")
+        placeholder: qsTr("File path")
+        acceptText: qsTr("Export")
+        onAccepted: backend.exportDocsFile(path)
     }
 }
