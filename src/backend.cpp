@@ -4,8 +4,10 @@
 #include "body.h"
 #include "cookies.h"
 #include "curl.h"
+#include "history.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -239,6 +241,7 @@ Backend::Backend(const QString &storageFile, QObject *parent)
     m_cookies->load();
     m_nam.setCookieJar(m_cookies);
     load();
+    refreshHistory();
 }
 
 Backend::~Backend() {
@@ -764,6 +767,11 @@ void Backend::send() {
     else if (!body.isEmpty() && !request.contentType.isEmpty() && !hasContentType)
         network.setRawHeader("Content-Type", request.contentType.toUtf8());
 
+    // Kept from the moment of send, not read back at the end: the user can edit
+    // or switch requests while the reply is in flight.
+    m_sentRequestId = request.id;
+    m_sentMethod = request.method;
+    m_sentUrl = request.url;
     m_timedOut = false;
     m_tooLarge = false;
     m_cancelQuiet = false;
@@ -822,11 +830,13 @@ void Backend::onFinished() {
     if (m_timedOut) {
         setError(QStringLiteral("timeout"), {});
         failRun(QStringLiteral("timeout"));
+        recordHistory(reply, false);
         return;
     }
     if (m_tooLarge) {
         setError(QStringLiteral("too-large"), {});
         failRun(QStringLiteral("too-large"));
+        recordHistory(reply, reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid());
         return;
     }
 
@@ -834,6 +844,7 @@ void Backend::onFinished() {
     if (!statusValue.isValid()) {
         setError(QStringLiteral("network"), reply->errorString());
         failRun(reply->errorString());
+        recordHistory(reply, false);
         return;
     }
 
@@ -869,6 +880,7 @@ void Backend::onFinished() {
     const QByteArray bytes = reply->readAll();
     if (bytes.size() > kMaxBody) {
         setError(QStringLiteral("too-large"), {});
+        recordHistory(reply, true);
         return;
     }
 
@@ -906,6 +918,7 @@ void Backend::onFinished() {
     applyChecks();
     if (m_cookies)
         m_cookies->save();
+    recordHistory(reply, true);
     emit responseChanged();
     if (m_running) {
         finishRunStep(m_checksFailed == 0, m_checksFailed == 0 ? QString() : m_checkDetail);
@@ -1148,6 +1161,76 @@ void Backend::copyRequestAs(const QString &kind) {
         copyToClipboard(exportJavaScript(request));
     else
         copyToClipboard(exportCurl(request));
+}
+
+QString Backend::historyPath() const {
+    // The look harness has no collection to sit beside, and an empty path must
+    // not fall back to the working directory or the user's home.
+    if (qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT") || m_file.isEmpty())
+        return {};
+    return QFileInfo(m_file).absolutePath() + QStringLiteral("/history.json");
+}
+
+void Backend::refreshHistory() {
+    const QString path = historyPath();
+    const QVector<HistoryEntry> entries = path.isEmpty() ? QVector<HistoryEntry>{} : readHistory(path);
+    QVariantList list;
+    for (const HistoryEntry &entry : entries) {
+        list.append(QVariantMap{{QStringLiteral("id"), entry.id},
+                                {QStringLiteral("requestId"), entry.requestId},
+                                {QStringLiteral("method"), entry.method},
+                                {QStringLiteral("url"), entry.url},
+                                {QStringLiteral("status"), entry.status},
+                                {QStringLiteral("elapsedMs"), entry.elapsedMs},
+                                {QStringLiteral("sentAt"), entry.sentAt},
+                                {QStringLiteral("error"), entry.error}});
+    }
+    if (list == m_history)
+        return;
+    m_history = list;
+    emit historyChanged();
+}
+
+void Backend::recordHistory(QNetworkReply *reply, bool hadResponse) {
+    const QString path = historyPath();
+    if (path.isEmpty())
+        return;
+
+    HistoryEntry entry;
+    entry.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    entry.requestId = m_sentRequestId;
+    entry.method = m_sentMethod.isEmpty() ? QString::fromUtf8(m_pendingMethod) : m_sentMethod;
+    entry.elapsedMs = m_elapsed.isValid() ? int(m_elapsed.elapsed()) : 0;
+    // Local wall time, not UTC: the list shows when the user sent it.
+    entry.sentAt = QDateTime::currentDateTime().toString(Qt::ISODate);
+    if (hadResponse && reply) {
+        entry.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        entry.url = reply->url().toString(QUrl::FullyEncoded);
+    }
+    if (entry.url.isEmpty())
+        entry.url = m_sentUrl;
+    if (!m_errorCode.isEmpty())
+        entry.error = m_errorDetail.isEmpty() ? m_errorCode : m_errorDetail;
+
+    // A small file write on the GUI thread. QSaveFile does not wait on the
+    // network, and the file is only a few hundred short rows.
+    if (!appendHistory(path, entry))
+        return;
+    refreshHistory();
+}
+
+void Backend::clearHistory() {
+    const QString path = historyPath();
+    if (path.isEmpty())
+        return;
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return;
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    const QByteArray data = QJsonDocument(QJsonArray()).toJson(QJsonDocument::Indented);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        return;
+    refreshHistory();
 }
 
 void Backend::load() {

@@ -4,7 +4,7 @@ Send an HTTP request and read the response. Pick a method and a URL, add headers
 
 ![Omapi showing a request and its JSON response](screenshot.png)
 
-Write `{{name}}` in the URL, a header, or the body and set the value under Variables. Those variables are shared by every saved request. Requests are kept in `~/.local/share/omapi/collection.json` on this machine, including tokens, in plain text.
+Write `{{name}}` in the URL, a header, or the body and set the value under Variables. Those variables are shared by every saved request. Requests are kept in `~/.local/share/omapi/collection.json` on this machine, including tokens, in plain text. Each send is appended to `history.json` in that folder. Ctrl+Shift+H lists them, newest first.
 
 ## Shortcuts
 
@@ -22,6 +22,7 @@ Write `{{name}}` in the URL, a header, or the body and set the value under Varia
 | Ctrl+Shift+I | Import a cURL command |
 | Ctrl+Shift+E | Copy the request as cURL, Python, or JavaScript |
 | Ctrl+Shift+C | Copy the response |
+| Ctrl+Shift+H | Show or hide history |
 | Ctrl+Z | Undo typing |
 | Ctrl+Shift+Z | Redo typing |
 | F1, Ctrl+? | Show or hide the shortcuts |

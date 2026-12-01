@@ -106,6 +106,7 @@ class Backend : public QAbstractListModel {
     Q_PROPERTY(int runFailed READ runFailed NOTIFY runChanged)
     Q_PROPERTY(bool mockRunning READ mockRunning NOTIFY mockChanged)
     Q_PROPERTY(QString mockUrl READ mockUrl NOTIFY mockChanged)
+    Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
 
 public:
     // Tests pass a file in a temp directory. An empty path uses the app data
@@ -180,6 +181,8 @@ public:
     int runFailed() const { return m_runFailed; }
     bool mockRunning() const { return m_mockRunning; }
     QString mockUrl() const { return m_mockUrl; }
+    // Oldest first, the same order as history.json. The pane reverses it.
+    QVariantList history() const { return m_history; }
 
     // Tests shorten the timeout so a server that never answers fails quickly.
     void setTimeoutMs(int ms) { m_timeoutMs = ms; }
@@ -222,6 +225,7 @@ public:
     Q_INVOKABLE void copyToClipboard(const QString &text);
     Q_INVOKABLE bool importCurlCommand(const QString &command);
     Q_INVOKABLE void copyRequestAs(const QString &kind);
+    Q_INVOKABLE void clearHistory();
 
 signals:
     void requestsChanged();
@@ -237,6 +241,7 @@ signals:
     void checksChanged();
     void runChanged();
     void mockChanged();
+    void historyChanged();
 
 private:
     enum Roles { NameRole = Qt::UserRole + 1, MethodRole };
@@ -259,6 +264,9 @@ private:
     void finishRunStep(bool passed, const QString &summary);
     void applyChecks();
     void dispatch(const QNetworkRequest &request, const QByteArray &method, const QByteArray &body);
+    QString historyPath() const;
+    void refreshHistory();
+    void recordHistory(QNetworkReply *reply, bool hadResponse);
     QString substitute(const QString &input, QStringList *missing) const;
     QJsonObject toJson() const;
     bool readCollection(const QByteArray &bytes);
@@ -323,4 +331,9 @@ private:
     QString m_mockUrl;
     MockServer m_mock;
     CookieJar *m_cookies = nullptr;
+    // Captured when the send starts, so a later edit is not what history records.
+    QString m_sentRequestId;
+    QString m_sentMethod;
+    QString m_sentUrl;
+    QVariantList m_history;
 };
