@@ -8,6 +8,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPointer>
+#include <QStringList>
 #include <QTimer>
 #include <QVector>
 
@@ -76,6 +77,14 @@ class Backend : public QAbstractListModel {
     Q_PROPERTY(PairModel *params READ params CONSTANT)
     Q_PROPERTY(PairModel *headers READ headers CONSTANT)
     Q_PROPERTY(PairModel *variables READ variables CONSTANT)
+    // Names of the saved environments, in combo order. Index 0 of the combo is
+    // None and is not in this list.
+    Q_PROPERTY(QStringList environmentNames READ environmentNames NOTIFY environmentsChanged)
+    // 0 is no active environment. A send then uses globals only, the same as a
+    // collection file that has no activeEnvironment key.
+    Q_PROPERTY(int activeEnvironmentIndex READ activeEnvironmentIndex WRITE setActiveEnvironmentIndex NOTIFY environmentsChanged)
+    Q_PROPERTY(QString activeEnvironmentName READ activeEnvironmentName WRITE setActiveEnvironmentName NOTIFY environmentsChanged)
+    Q_PROPERTY(PairModel *environmentVariables READ environmentVariables CONSTANT)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QString errorCode READ errorCode NOTIFY errorChanged)
     Q_PROPERTY(QString errorDetail READ errorDetail NOTIFY errorChanged)
@@ -146,6 +155,10 @@ public:
     PairModel *params() const { return m_params; }
     PairModel *headers() const { return m_headers; }
     PairModel *variables() const { return m_variables; }
+    QStringList environmentNames() const;
+    int activeEnvironmentIndex() const;
+    QString activeEnvironmentName() const;
+    PairModel *environmentVariables() const { return m_environmentVariables; }
 
     bool busy() const { return m_busy; }
     QString errorCode() const { return m_errorCode; }
@@ -209,6 +222,14 @@ public:
     Q_INVOKABLE void setToken(const QString &token);
     Q_INVOKABLE void setUsername(const QString &username);
     Q_INVOKABLE void setPassword(const QString &password);
+    Q_INVOKABLE void setActiveEnvironmentIndex(int index);
+    Q_INVOKABLE void setActiveEnvironmentName(const QString &name);
+    Q_INVOKABLE void addEnvironment();
+    Q_INVOKABLE void removeActiveEnvironment();
+
+    // What a send substitutes. Tests call this; send() does too. No active
+    // environment is globals only.
+    QString substitute(const QString &input, QStringList *missing) const;
 
     Q_INVOKABLE int addRequest();
     Q_INVOKABLE void duplicateRequest();
@@ -237,6 +258,7 @@ signals:
     void checksChanged();
     void runChanged();
     void mockChanged();
+    void environmentsChanged();
 
 private:
     enum Roles { NameRole = Qt::UserRole + 1, MethodRole };
@@ -259,9 +281,20 @@ private:
     void finishRunStep(bool passed, const QString &summary);
     void applyChecks();
     void dispatch(const QNetworkRequest &request, const QByteArray &method, const QByteArray &body);
-    QString substitute(const QString &input, QStringList *missing) const;
     QJsonObject toJson() const;
     bool readCollection(const QByteArray &bytes);
+    // Environment includes this header, so the collection keeps the same fields
+    // under another name and substitute() converts when it sends.
+    struct StoredEnvironment {
+        QString id;
+        QString name;
+        QVector<Pair> variables;
+    };
+    int environmentRow(const QString &id) const;
+    void loadEnvironmentEditor();
+    void commitEnvironmentEditor();
+    QString freshEnvironmentName() const;
+    void readEnvironments(const QJsonObject &root);
 
     QString m_file;
     bool m_persist = true;
@@ -272,6 +305,9 @@ private:
     PairModel *m_headers;
     PairModel *m_variables;
     PairModel *m_form;
+    PairModel *m_environmentVariables;
+    QVector<StoredEnvironment> m_environments;
+    QString m_activeId;
 
     QNetworkAccessManager m_nam;
     QPointer<QNetworkReply> m_reply;
