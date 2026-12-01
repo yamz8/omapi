@@ -52,6 +52,7 @@ ApplicationWindow {
             { keys: "Ctrl+M", action: qsTr("Toggle the mock server") },
             { keys: "Ctrl+Shift+I", action: qsTr("Import a cURL command") },
             { keys: "Ctrl+Shift+E", action: qsTr("Copy the request as cURL, Python, or JavaScript") },
+            { keys: "Ctrl+Shift+G", action: qsTr("Focus the environment list") },
             { keys: "Ctrl+Shift+C", action: qsTr("Copy the response") },
             { keys: "Ctrl+Z", action: qsTr("Undo typing") },
             { keys: "Ctrl+Shift+Z", action: qsTr("Redo typing") },
@@ -219,6 +220,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+M"; onActivated: backend.toggleMock() }
     Shortcut { sequence: "Ctrl+Shift+I"; onActivated: importDialog.open() }
     Shortcut { sequence: "Ctrl+Shift+E"; onActivated: exportDialog.open() }
+    Shortcut { sequence: "Ctrl+Shift+G"; onActivated: environmentBar.focusEnvironment() }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: win.copyResponse() }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+?"; onActivated: help.opened ? help.close() : help.open() }
@@ -367,6 +369,19 @@ ApplicationWindow {
                 color: theme.colors.selection
             }
 
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+
+                EnvironmentBar {
+                    id: environmentBar
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 16
+                }
+
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -388,7 +403,10 @@ ApplicationWindow {
                 Item {
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 16
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        anchors.bottomMargin: 16
+                        anchors.topMargin: 8
                         spacing: 8
 
                         TextField {
@@ -1011,6 +1029,8 @@ ApplicationWindow {
                     }
                 }
             }
+            }
+
         }
 
         Label {

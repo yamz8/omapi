@@ -4,6 +4,7 @@
 #include "body.h"
 #include "cookies.h"
 #include "curl.h"
+#include "environments.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -18,8 +19,6 @@
 #include <QStringDecoder>
 #include <QUrl>
 #include <QUuid>
-
-#include <algorithm>
 
 namespace {
 
@@ -179,7 +178,8 @@ bool isUtf8(const QByteArray &bytes) {
 
 Backend::Backend(const QString &storageFile, QObject *parent)
     : QAbstractListModel(parent), m_params(new PairModel(this)), m_headers(new PairModel(this)),
-      m_variables(new PairModel(this)), m_form(new PairModel(this)) {
+      m_variables(new PairModel(this)), m_form(new PairModel(this)),
+      m_environmentVariables(new PairModel(this)) {
     m_timeout.setSingleShot(true);
     connect(&m_timeout, &QTimer::timeout, this, [this] {
         if (!m_reply)
@@ -215,6 +215,12 @@ Backend::Backend(const QString &storageFile, QObject *parent)
         scheduleSave();
     });
     connect(m_variables, &PairModel::edited, this, [this] { scheduleSave(); });
+    connect(m_environmentVariables, &PairModel::edited, this, [this] {
+        if (environmentRow(m_activeId) < 0)
+            return;
+        commitEnvironmentEditor();
+        scheduleSave();
+    });
     connect(m_form, &PairModel::edited, this, [this] {
         if (!hasCurrent())
             return;
@@ -381,6 +387,110 @@ void Backend::setPassword(const QString &password) {
     m_requests[m_current].password = password;
     emit currentChanged();
     clearError();
+    scheduleSave();
+}
+
+QStringList Backend::environmentNames() const {
+    QStringList names;
+    names.reserve(m_environments.size());
+    for (const StoredEnvironment &env : m_environments)
+        names.append(env.name);
+    return names;
+}
+
+int Backend::environmentRow(const QString &id) const {
+    if (id.isEmpty())
+        return -1;
+    for (int i = 0; i < m_environments.size(); ++i) {
+        if (m_environments.at(i).id == id)
+            return i;
+    }
+    return -1;
+}
+
+int Backend::activeEnvironmentIndex() const {
+    const int row = environmentRow(m_activeId);
+    return row < 0 ? 0 : row + 1;
+}
+
+QString Backend::activeEnvironmentName() const {
+    const int row = environmentRow(m_activeId);
+    return row < 0 ? QString() : m_environments.at(row).name;
+}
+
+void Backend::loadEnvironmentEditor() {
+    const int row = environmentRow(m_activeId);
+    m_environmentVariables->setPairs(row < 0 ? QVector<Pair>{} : m_environments.at(row).variables);
+}
+
+void Backend::commitEnvironmentEditor() {
+    const int row = environmentRow(m_activeId);
+    if (row < 0)
+        return;
+    m_environments[row].variables = m_environmentVariables->pairs();
+}
+
+QString Backend::freshEnvironmentName() const {
+    const QString base = tr("New environment");
+    auto taken = [&](const QString &name) {
+        for (const StoredEnvironment &env : m_environments)
+            if (env.name == name)
+                return true;
+        return false;
+    };
+    if (!taken(base))
+        return base;
+    for (int n = 2; n < 10000; ++n) {
+        const QString name = base + QLatin1Char(' ') + QString::number(n);
+        if (!taken(name))
+            return name;
+    }
+    return base;
+}
+
+void Backend::setActiveEnvironmentIndex(int index) {
+    if (index < 0 || index > m_environments.size())
+        return;
+    const QString id = index == 0 ? QString() : m_environments.at(index - 1).id;
+    if (id == m_activeId)
+        return;
+    // The URL and the response stay as they are. The next send reads this id.
+    commitEnvironmentEditor();
+    m_activeId = id;
+    loadEnvironmentEditor();
+    emit environmentsChanged();
+    scheduleSave();
+}
+
+void Backend::setActiveEnvironmentName(const QString &name) {
+    const int row = environmentRow(m_activeId);
+    if (row < 0 || m_environments.at(row).name == name)
+        return;
+    m_environments[row].name = name;
+    emit environmentsChanged();
+    scheduleSave();
+}
+
+void Backend::addEnvironment() {
+    commitEnvironmentEditor();
+    StoredEnvironment env;
+    env.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    env.name = freshEnvironmentName();
+    m_environments.append(env);
+    m_activeId = env.id;
+    loadEnvironmentEditor();
+    emit environmentsChanged();
+    scheduleSave();
+}
+
+void Backend::removeActiveEnvironment() {
+    const int row = environmentRow(m_activeId);
+    if (row < 0)
+        return;
+    m_environments.removeAt(row);
+    m_activeId.clear();
+    loadEnvironmentEditor();
+    emit environmentsChanged();
     scheduleSave();
 }
 
@@ -1247,6 +1357,7 @@ void Backend::loadEditors() {
 }
 
 void Backend::commitEditors() {
+    commitEnvironmentEditor();
     if (!hasCurrent())
         return;
     m_requests[m_current].params = m_params->pairs();
@@ -1316,34 +1427,19 @@ void Backend::setError(const QString &code, const QString &detail) {
 }
 
 QString Backend::substitute(const QString &input, QStringList *missing) const {
-    QString out;
-    const QVector<Pair> variables = m_variables->pairs();
-    for (int i = 0; i < input.size();) {
-        if (input.at(i) == QLatin1Char('{') && i + 1 < input.size() && input.at(i + 1) == QLatin1Char('{')) {
-            const int end = input.indexOf(QStringLiteral("}}"), i + 2);
-            if (end < 0) {
-                out += input.at(i);
-                ++i;
-                continue;
-            }
-            const QString name = input.mid(i + 2, end - (i + 2)).trimmed();
-            const auto found = std::find_if(variables.cbegin(), variables.cend(), [&](const Pair &pair) {
-                return pair.included && pair.key == name;
-            });
-            if (found == variables.cend()) {
-                if (missing && !name.isEmpty())
-                    missing->append(name);
-                out += input.mid(i, end + 2 - i);
-            } else {
-                out += found->value;
-            }
-            i = end + 2;
-        } else {
-            out += input.at(i);
-            ++i;
-        }
+    // Environment includes this header, so the stored rows are copied into the
+    // helper's type. An empty active id matches nothing: None, and a file that
+    // omitted activeEnvironment, both use globals only.
+    QVector<Environment> environments;
+    environments.reserve(m_environments.size());
+    for (const StoredEnvironment &stored : m_environments) {
+        Environment env;
+        env.id = stored.id;
+        env.name = stored.name;
+        env.variables = stored.variables;
+        environments.append(env);
     }
-    return out;
+    return substituteScoped(input, environments, m_activeId, m_variables->pairs(), missing);
 }
 
 QJsonObject Backend::toJson() const {
@@ -1373,9 +1469,40 @@ QJsonObject Backend::toJson() const {
                                     {QStringLiteral("oauthScope"), request.oauthScope},
                                     {QStringLiteral("checks"), checksToJson(request.checks)}});
     }
-    return {{QStringLiteral("version"), 1},
-            {QStringLiteral("variables"), pairsToJson(m_variables->pairs())},
-            {QStringLiteral("requests"), requests}};
+    QJsonArray environments;
+    for (const StoredEnvironment &env : m_environments) {
+        environments.append(QJsonObject{{QStringLiteral("id"), env.id},
+                                        {QStringLiteral("name"), env.name},
+                                        {QStringLiteral("variables"), pairsToJson(env.variables)}});
+    }
+    QJsonObject root{{QStringLiteral("version"), 1},
+                     {QStringLiteral("variables"), pairsToJson(m_variables->pairs())},
+                     {QStringLiteral("environments"), environments},
+                     {QStringLiteral("requests"), requests}};
+    // Omitted when nothing is active, so a cleared choice and an older file
+    // that never had the key both read as globals only.
+    if (!m_activeId.isEmpty())
+        root.insert(QStringLiteral("activeEnvironment"), m_activeId);
+    return root;
+}
+
+void Backend::readEnvironments(const QJsonObject &root) {
+    QVector<StoredEnvironment> environments;
+    for (const QJsonValue &value : root.value(QStringLiteral("environments")).toArray()) {
+        const QJsonObject object = value.toObject();
+        StoredEnvironment env;
+        env.id = object.value(QStringLiteral("id")).toString();
+        if (env.id.isEmpty())
+            env.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        env.name = object.value(QStringLiteral("name")).toString();
+        env.variables = pairsFromJson(object.value(QStringLiteral("variables")).toArray());
+        environments.append(env);
+    }
+    m_environments = environments;
+    const QString activeId = root.value(QStringLiteral("activeEnvironment")).toString();
+    // A missing key is an empty string. An id that is not in the list is None.
+    m_activeId = environmentRow(activeId) < 0 ? QString() : activeId;
+    loadEnvironmentEditor();
 }
 
 bool Backend::readCollection(const QByteArray &bytes) {
@@ -1434,6 +1561,8 @@ bool Backend::readCollection(const QByteArray &bytes) {
     m_current = -1;
     endResetModel();
     m_variables->setPairs(pairsFromJson(root.value(QStringLiteral("variables")).toArray()));
+    readEnvironments(root);
     emit requestsChanged();
+    emit environmentsChanged();
     return true;
 }
