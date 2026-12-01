@@ -4,6 +4,8 @@
 #include "body.h"
 #include "cookies.h"
 #include "curl.h"
+#include "docs.h"
+#include "postman.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -173,6 +175,49 @@ bool isUtf8(const QByteArray &bytes) {
     QStringDecoder decoder(QStringDecoder::Utf8);
     decoder.decode(bytes);
     return !decoder.hasError();
+}
+
+// A flat row cannot show a tree. The folder path stays in the name, joined
+// the way a person would say it: "Account / Me". An empty folder is left
+// out, or the join would read "Account /  / Me".
+QString withFolders(const QStringList &folders, const QString &name) {
+    if (folders.isEmpty())
+        return name;
+    if (name.isEmpty())
+        return folders.join(QStringLiteral(" / "));
+    return folders.join(QStringLiteral(" / ")) + QStringLiteral(" / ") + name;
+}
+
+void prefixFolderNames(QVector<CollectionNode> &nodes, const QStringList &folders) {
+    for (CollectionNode &node : nodes) {
+        if (node.folder) {
+            QStringList next = folders;
+            if (!node.name.isEmpty())
+                next.append(node.name);
+            prefixFolderNames(node.children, next);
+            continue;
+        }
+        const QString leaf = node.request.name.isEmpty() ? node.name : node.request.name;
+        const QString prefixed = withFolders(folders, leaf);
+        node.name = prefixed;
+        node.request.name = prefixed;
+        if (!node.children.isEmpty())
+            prefixFolderNames(node.children, folders);
+    }
+}
+
+QVector<CollectionNode> nodesFromRequests(const QVector<Request> &requests) {
+    QVector<CollectionNode> nodes;
+    nodes.reserve(requests.size());
+    for (const Request &request : requests) {
+        CollectionNode node;
+        node.folder = false;
+        node.id = request.id;
+        node.name = request.name;
+        node.request = request;
+        nodes.append(node);
+    }
+    return nodes;
 }
 
 } // namespace
@@ -1148,6 +1193,84 @@ void Backend::copyRequestAs(const QString &kind) {
         copyToClipboard(exportJavaScript(request));
     else
         copyToClipboard(exportCurl(request));
+}
+
+bool Backend::importPostmanFile(const QString &path) {
+    QFile file(path.trimmed());
+    if (!file.open(QIODevice::ReadOnly)) {
+        setError(QStringLiteral("postman"), file.errorString());
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    if (file.error() != QFile::NoError) {
+        setError(QStringLiteral("postman"), file.errorString());
+        return false;
+    }
+    const PostmanImport imported = importPostman(bytes);
+    if (!imported.error.isEmpty()) {
+        setError(QStringLiteral("postman"), imported.error);
+        return false;
+    }
+
+    // importPostman keeps the collection name as the root folder. Prefixing
+    // every folder into the request name is what makes that tree fit the flat
+    // list. The variables are replaced with it: a request and the names it
+    // uses belong to the same collection.
+    QVector<CollectionNode> tree = imported.items;
+    prefixFolderNames(tree, {});
+    QVector<Request> requests = flatten(tree);
+    for (Request &request : requests) {
+        if (request.id.isEmpty())
+            request.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
+
+    stopRun();
+    beginResetModel();
+    m_requests = requests;
+    m_current = -1;
+    endResetModel();
+    emit requestsChanged();
+    m_variables->setPairs(imported.variables);
+    if (m_requests.isEmpty()) {
+        loadEditors();
+        clearResponse();
+        emit currentIndexChanged();
+        emit currentChanged();
+        emit urlChanged();
+        emit checksChanged();
+    } else {
+        setCurrentIndex(0);
+    }
+    clearError();
+    // A file that could not be read is protected from a later empty save.
+    // Importing is the user replacing that collection, so the new one may be written.
+    m_blockSave = false;
+    return saveNow();
+}
+
+bool Backend::exportPostmanFile(const QString &path) {
+    commitEditors();
+    return writeFile(path.trimmed(), exportPostman(nodesFromRequests(m_requests), m_variables->pairs()));
+}
+
+bool Backend::exportDocsFile(const QString &path) {
+    commitEditors();
+    return writeFile(path.trimmed(), collectionMarkdown(nodesFromRequests(m_requests), m_variables->pairs()).toUtf8());
+}
+
+bool Backend::writeFile(const QString &path, const QByteArray &bytes) {
+    if (!path.isEmpty())
+        QDir().mkpath(QFileInfo(path).absolutePath());
+    // Direct write is off so a directory that cannot hold a temp file fails
+    // the export instead of truncating an existing file and rewriting it in place.
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        setError(QStringLiteral("export"), file.errorString());
+        return false;
+    }
+    clearError();
+    return true;
 }
 
 void Backend::load() {
