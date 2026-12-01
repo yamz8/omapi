@@ -8,12 +8,15 @@ Write `{{name}}` in the URL, a header, or the body and set the value under Varia
 
 Ctrl+Shift+O imports a Postman collection in place of the saved requests. A folder is kept in the name, as `Folder / Name`, and the collection's variables replace the shared ones. Ctrl+Shift+P writes the requests back out, and Ctrl+Shift+K writes them as Markdown. Each send is appended to `history.json` beside the collection. Ctrl+Shift+H lists them, newest first.
 
+Requests can be grouped into folders. Ctrl+Shift+N asks for a folder name. The list shows the folder you have open, and a request with no folder stays at the top.
+
 ## Shortcuts
 
 | Key | Action |
 | --- | --- |
 | Ctrl+Enter | Send, or cancel the one in flight |
 | Ctrl+N | New request |
+| Ctrl+Shift+N | New folder |
 | Ctrl+D | Duplicate the request |
 | Ctrl+Shift+Backspace | Delete this request |
 | Ctrl+S | Save requests |

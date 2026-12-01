@@ -6,6 +6,7 @@
 #include "curl.h"
 #include "docs.h"
 #include "environments.h"
+#include "folders.h"
 #include "history.h"
 #include "postman.h"
 
@@ -18,7 +19,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkRequest>
+#include <QHash>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QUrl>
@@ -157,6 +160,80 @@ QVector<Check> checksFromJson(const QJsonArray &array) {
                        object.value(QStringLiteral("expected")).toString()});
     }
     return checks;
+}
+
+// A hand-edited file can name a parent that is missing or that loops. Those
+// folders would never show up under the root, so the loop is cut and a missing
+// parent is treated as the root. A request pointing at a folder that is not
+// there comes back to the root for the same reason: hiding it would look like
+// the collection lost a request.
+void normalizeFolders(QVector<Folder> *folders, QVector<Request> *requests) {
+    QSet<QString> ids;
+    QVector<Folder> unique;
+    for (Folder folder : *folders) {
+        folder.name = folder.name.trimmed();
+        if (folder.id.isEmpty())
+            folder.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (ids.contains(folder.id))
+            continue;
+        ids.insert(folder.id);
+        unique.append(folder);
+    }
+    QHash<QString, QString> parentOf;
+    for (const Folder &folder : unique)
+        parentOf.insert(folder.id, folder.parentId);
+    for (Folder &folder : unique) {
+        QString parent = folder.parentId;
+        if (parent == folder.id || !ids.contains(parent))
+            parent.clear();
+        QSet<QString> seen{folder.id};
+        QString current = parent;
+        while (!current.isEmpty()) {
+            if (seen.contains(current)) {
+                parent.clear();
+                break;
+            }
+            seen.insert(current);
+            current = parentOf.value(current);
+        }
+        folder.parentId = parent;
+        parentOf[folder.id] = parent;
+    }
+    for (Request &request : *requests) {
+        if (!request.folderId.isEmpty() && !ids.contains(request.folderId))
+            request.folderId.clear();
+    }
+    *folders = unique;
+}
+
+// One level of the flat folder list, as the nested tree findById walks. Folders
+// come before requests so a shared id resolves to the folder, matching findById's
+// parent-before-child rule.
+QVector<CollectionNode> nodesUnder(const QString &parentId, const QVector<Folder> &folders,
+                                   const QVector<Request> &requests, QSet<QString> *visiting) {
+    QVector<CollectionNode> nodes;
+    for (const Folder &folder : folders) {
+        if (folder.parentId != parentId || folder.id.isEmpty() || visiting->contains(folder.id))
+            continue;
+        CollectionNode node;
+        node.id = folder.id;
+        node.name = folder.name;
+        node.folder = true;
+        visiting->insert(folder.id);
+        node.children = nodesUnder(folder.id, folders, requests, visiting);
+        visiting->remove(folder.id);
+        nodes.append(node);
+    }
+    for (const Request &request : requests) {
+        if (request.folderId != parentId)
+            continue;
+        CollectionNode node;
+        node.id = request.id;
+        node.name = request.name;
+        node.request = request;
+        nodes.append(node);
+    }
+    return nodes;
 }
 
 QVector<Pair> pairsFromJson(const QJsonArray &array) {
@@ -319,13 +396,92 @@ QVariant Backend::data(const QModelIndex &index, int role) const {
         return request.name;
     case MethodRole:
         return request.method;
+    case IdRole:
+        return request.id;
+    case FolderIdRole:
+        return request.folderId;
     default:
         return {};
     }
 }
 
 QHash<int, QByteArray> Backend::roleNames() const {
-    return {{NameRole, "name"}, {MethodRole, "method"}};
+    return {{NameRole, "name"}, {MethodRole, "method"}, {IdRole, "id"}, {FolderIdRole, "folderId"}};
+}
+
+QVariantList Backend::folders() const {
+    QVariantList list;
+    for (const Folder &folder : m_folders) {
+        list.append(QVariantMap{{QStringLiteral("id"), folder.id},
+                                {QStringLiteral("name"), folder.name},
+                                {QStringLiteral("parentId"), folder.parentId}});
+    }
+    return list;
+}
+
+QString Backend::currentFolderName() const {
+    const int index = folderIndex(m_currentFolderId);
+    return index < 0 ? QString() : m_folders.at(index).name;
+}
+
+QVariantList Backend::requestSummaries() const {
+    QVariantList list;
+    for (int i = 0; i < m_requests.size(); ++i) {
+        const Request &request = m_requests.at(i);
+        list.append(QVariantMap{{QStringLiteral("index"), i},
+                                {QStringLiteral("id"), request.id},
+                                {QStringLiteral("name"), request.name},
+                                {QStringLiteral("method"), request.method},
+                                {QStringLiteral("folderId"), request.folderId}});
+    }
+    return list;
+}
+
+int Backend::folderIndex(const QString &id) const {
+    if (id.isEmpty())
+        return -1;
+    for (int i = 0; i < m_folders.size(); ++i) {
+        if (m_folders.at(i).id == id)
+            return i;
+    }
+    return -1;
+}
+
+int Backend::requestIndexById(const QString &id) const {
+    if (id.isEmpty())
+        return -1;
+    for (int i = 0; i < m_requests.size(); ++i) {
+        if (m_requests.at(i).id == id)
+            return i;
+    }
+    return -1;
+}
+
+void Backend::setCurrentFolder(const QString &id) {
+    if (m_currentFolderId == id)
+        return;
+    m_currentFolderId = id;
+    emit currentFolderIdChanged();
+}
+
+bool Backend::containsFolder(const QString &id) const {
+    if (id.isEmpty())
+        return false;
+    // The flat list is what the file stores. findById is how a nested tree
+    // answers "is this a folder", so a request id cannot be opened as one.
+    QSet<QString> visiting;
+    QVector<CollectionNode> roots = nodesUnder(QString(), m_folders, m_requests, &visiting);
+    const CollectionNode *found = findById(roots, id);
+    return found && found->folder;
+}
+
+QVector<int> Backend::indexesInCurrentFolder() const {
+    QVector<int> rows;
+    for (int i = 0; i < m_requests.size(); ++i) {
+        if (m_requests.at(i).folderId == m_currentFolderId)
+            rows.append(i);
+    }
+    return rows;
 }
 
 int Backend::maxMegabytes() const {
@@ -355,6 +511,7 @@ void Backend::setName(const QString &name) {
     const QModelIndex idx = index(m_current);
     emit dataChanged(idx, idx, {NameRole});
     emit currentChanged();
+    emit requestsChanged();
     clearError();
     scheduleSave();
 }
@@ -367,6 +524,7 @@ void Backend::setMethod(const QString &method) {
     const QModelIndex idx = index(m_current);
     emit dataChanged(idx, idx, {MethodRole});
     emit currentChanged();
+    emit requestsChanged();
     clearError();
     scheduleSave();
 }
@@ -673,6 +831,8 @@ int Backend::addRequest() {
     request.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     request.method = QStringLiteral("GET");
     request.headers = {{QStringLiteral("Accept"), QStringLiteral("application/json"), true}};
+    if (containsFolder(m_currentFolderId))
+        request.folderId = m_currentFolderId;
     const int row = m_requests.size();
     beginInsertRows({}, row, row);
     m_requests.append(request);
@@ -727,15 +887,116 @@ void Backend::deleteRequest() {
 }
 
 void Backend::selectNext() {
-    if (m_requests.isEmpty())
+    const QVector<int> rows = indexesInCurrentFolder();
+    if (rows.isEmpty())
         return;
-    setCurrentIndex(m_current < 0 ? 0 : qMin(m_current + 1, m_requests.size() - 1));
+    const int pos = rows.indexOf(m_current);
+    if (pos < 0) {
+        setCurrentIndex(rows.first());
+        return;
+    }
+    if (pos + 1 < rows.size())
+        setCurrentIndex(rows.at(pos + 1));
 }
 
 void Backend::selectPrevious() {
-    if (m_requests.isEmpty())
+    const QVector<int> rows = indexesInCurrentFolder();
+    if (rows.isEmpty())
         return;
-    setCurrentIndex(m_current < 0 ? 0 : qMax(m_current - 1, 0));
+    const int pos = rows.indexOf(m_current);
+    if (pos < 0) {
+        setCurrentIndex(rows.first());
+        return;
+    }
+    if (pos > 0)
+        setCurrentIndex(rows.at(pos - 1));
+}
+
+QString Backend::addFolder() {
+    return addFolder(QString());
+}
+
+QString Backend::addFolder(const QString &name) {
+    Folder folder;
+    folder.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    folder.name = name.trimmed();
+    if (containsFolder(m_currentFolderId))
+        folder.parentId = m_currentFolderId;
+    m_folders.append(folder);
+    emit foldersChanged();
+    scheduleSave();
+    return folder.id;
+}
+
+void Backend::openFolder(const QString &id) {
+    if (id.isEmpty()) {
+        setCurrentFolder(QString());
+        return;
+    }
+    if (!containsFolder(id))
+        return;
+    setCurrentFolder(id);
+}
+
+void Backend::folderUp() {
+    if (m_currentFolderId.isEmpty())
+        return;
+    const int index = folderIndex(m_currentFolderId);
+    if (index < 0) {
+        setCurrentFolder(QString());
+        return;
+    }
+    const QString parent = m_folders.at(index).parentId;
+    setCurrentFolder(containsFolder(parent) ? parent : QString());
+}
+
+void Backend::setRequestFolder(const QString &requestId, const QString &folderId) {
+    const int row = requestIndexById(requestId);
+    if (row < 0)
+        return;
+    const QString next = folderId.isEmpty() || !containsFolder(folderId) ? QString() : folderId;
+    // An unknown folder is not a place to hide a request. Only a real folder,
+    // or the root, is accepted.
+    if (!folderId.isEmpty() && next.isEmpty())
+        return;
+    if (m_requests.at(row).folderId == next)
+        return;
+    m_requests[row].folderId = next;
+    const QModelIndex idx = index(row);
+    emit dataChanged(idx, idx, {FolderIdRole});
+    emit requestsChanged();
+    if (row == m_current)
+        emit currentChanged();
+    scheduleSave();
+}
+
+void Backend::deleteFolder(const QString &id) {
+    const int index = folderIndex(id);
+    if (index < 0)
+        return;
+    const QString parent = m_folders.at(index).parentId;
+    m_folders.removeAt(index);
+    for (Folder &folder : m_folders) {
+        if (folder.parentId == id)
+            folder.parentId = parent;
+    }
+    bool moved = false;
+    for (int row = 0; row < m_requests.size(); ++row) {
+        if (m_requests.at(row).folderId != id)
+            continue;
+        m_requests[row].folderId = parent;
+        moved = true;
+    }
+    if (m_currentFolderId == id)
+        setCurrentFolder(parent);
+    emit foldersChanged();
+    if (moved) {
+        if (!m_requests.isEmpty())
+            emit dataChanged(this->index(0), this->index(m_requests.size() - 1), {FolderIdRole});
+        emit requestsChanged();
+        emit currentChanged();
+    }
+    scheduleSave();
 }
 
 void Backend::sendOrCancel() {
@@ -1290,8 +1551,10 @@ bool Backend::importCurlCommand(const QString &command) {
     if (!hasCurrent())
         return false;
     const QString id = m_requests[m_current].id;
+    const QString folderId = m_requests[m_current].folderId;
     m_requests[m_current] = imported.request;
     m_requests[m_current].id = id;
+    m_requests[m_current].folderId = folderId;
     if (m_requests[m_current].name.isEmpty())
         m_requests[m_current].name = m_requests[m_current].url;
     const QModelIndex idx = index(m_current);
@@ -1651,29 +1914,40 @@ QString Backend::substitute(const QString &input, QStringList *missing) const {
 QJsonObject Backend::toJson() const {
     QJsonArray requests;
     for (const Request &request : m_requests) {
-        requests.append(QJsonObject{{QStringLiteral("id"), request.id},
-                                    {QStringLiteral("name"), request.name},
-                                    {QStringLiteral("method"), request.method},
-                                    {QStringLiteral("url"), request.url},
-                                    {QStringLiteral("params"), pairsToJson(request.params)},
-                                    {QStringLiteral("headers"), pairsToJson(request.headers)},
-                                    {QStringLiteral("body"), request.body},
-                                    {QStringLiteral("bodyMode"), request.bodyMode},
-                                    {QStringLiteral("formFields"), pairsToJson(request.formFields)},
-                                    {QStringLiteral("graphqlVariables"), request.graphqlVariables},
-                                    {QStringLiteral("contentType"), request.contentType},
-                                    {QStringLiteral("auth"), request.auth},
-                                    {QStringLiteral("token"), request.token},
-                                    {QStringLiteral("username"), request.username},
-                                    {QStringLiteral("password"), request.password},
-                                    {QStringLiteral("apiKeyName"), request.apiKeyName},
-                                    {QStringLiteral("apiKeyValue"), request.apiKeyValue},
-                                    {QStringLiteral("apiKeyIn"), request.apiKeyIn},
-                                    {QStringLiteral("oauthTokenUrl"), request.oauthTokenUrl},
-                                    {QStringLiteral("oauthClientId"), request.oauthClientId},
-                                    {QStringLiteral("oauthClientSecret"), request.oauthClientSecret},
-                                    {QStringLiteral("oauthScope"), request.oauthScope},
-                                    {QStringLiteral("checks"), checksToJson(request.checks)}});
+        QJsonObject object{{QStringLiteral("id"), request.id},
+                           {QStringLiteral("name"), request.name},
+                           {QStringLiteral("method"), request.method},
+                           {QStringLiteral("url"), request.url},
+                           {QStringLiteral("params"), pairsToJson(request.params)},
+                           {QStringLiteral("headers"), pairsToJson(request.headers)},
+                           {QStringLiteral("body"), request.body},
+                           {QStringLiteral("bodyMode"), request.bodyMode},
+                           {QStringLiteral("formFields"), pairsToJson(request.formFields)},
+                           {QStringLiteral("graphqlVariables"), request.graphqlVariables},
+                           {QStringLiteral("contentType"), request.contentType},
+                           {QStringLiteral("auth"), request.auth},
+                           {QStringLiteral("token"), request.token},
+                           {QStringLiteral("username"), request.username},
+                           {QStringLiteral("password"), request.password},
+                           {QStringLiteral("apiKeyName"), request.apiKeyName},
+                           {QStringLiteral("apiKeyValue"), request.apiKeyValue},
+                           {QStringLiteral("apiKeyIn"), request.apiKeyIn},
+                           {QStringLiteral("oauthTokenUrl"), request.oauthTokenUrl},
+                           {QStringLiteral("oauthClientId"), request.oauthClientId},
+                           {QStringLiteral("oauthClientSecret"), request.oauthClientSecret},
+                           {QStringLiteral("oauthScope"), request.oauthScope},
+                           {QStringLiteral("checks"), checksToJson(request.checks)}};
+        // Missing folderId means the root. Leaving it out keeps a request that
+        // was never grouped identical to a version 1 file.
+        if (!request.folderId.isEmpty())
+            object.insert(QStringLiteral("folderId"), request.folderId);
+        requests.append(object);
+    }
+    QJsonArray folders;
+    for (const Folder &folder : m_folders) {
+        folders.append(QJsonObject{{QStringLiteral("id"), folder.id},
+                                   {QStringLiteral("name"), folder.name},
+                                   {QStringLiteral("parentId"), folder.parentId}});
     }
     QJsonArray environments;
     for (const StoredEnvironment &env : m_environments) {
@@ -1684,6 +1958,7 @@ QJsonObject Backend::toJson() const {
     QJsonObject root{{QStringLiteral("version"), 1},
                      {QStringLiteral("variables"), pairsToJson(m_variables->pairs())},
                      {QStringLiteral("environments"), environments},
+                     {QStringLiteral("folders"), folders},
                      {QStringLiteral("requests"), requests}};
     // Omitted when nothing is active, so a cleared choice and an older file
     // that never had the key both read as globals only.
@@ -1759,16 +2034,38 @@ bool Backend::readCollection(const QByteArray &bytes) {
         request.oauthClientSecret = object.value(QStringLiteral("oauthClientSecret")).toString();
         request.oauthScope = object.value(QStringLiteral("oauthScope")).toString();
         request.checks = checksFromJson(object.value(QStringLiteral("checks")).toArray());
+        request.folderId = object.value(QStringLiteral("folderId")).toString();
         requests.append(request);
     }
 
+    // Absent on a version 1 file. An unknown shape is ignored rather than
+    // failing the whole collection: the requests are still readable.
+    QVector<Folder> folders;
+    if (root.value(QStringLiteral("folders")).isArray()) {
+        for (const QJsonValue &value : root.value(QStringLiteral("folders")).toArray()) {
+            if (!value.isObject())
+                continue;
+            const QJsonObject object = value.toObject();
+            Folder folder;
+            folder.id = object.value(QStringLiteral("id")).toString();
+            folder.name = object.value(QStringLiteral("name")).toString();
+            folder.parentId = object.value(QStringLiteral("parentId")).toString();
+            folders.append(folder);
+        }
+    }
+    normalizeFolders(&folders, &requests);
+
     beginResetModel();
     m_requests = requests;
+    m_folders = folders;
     m_current = -1;
+    m_currentFolderId.clear();
     endResetModel();
     m_variables->setPairs(pairsFromJson(root.value(QStringLiteral("variables")).toArray()));
     readEnvironments(root);
     emit requestsChanged();
     emit environmentsChanged();
+    emit foldersChanged();
+    emit currentFolderIdChanged();
     return true;
 }

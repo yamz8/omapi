@@ -43,6 +43,7 @@ ApplicationWindow {
     readonly property var shortcuts: [
             { keys: "Ctrl+Enter", action: qsTr("Send or cancel") },
             { keys: "Ctrl+N", action: qsTr("New request") },
+            { keys: "Ctrl+Shift+N", action: qsTr("New folder") },
             { keys: "Ctrl+D", action: qsTr("Duplicate request") },
             { keys: "Ctrl+Shift+Backspace", action: qsTr("Delete this request") },
             { keys: "Ctrl+S", action: qsTr("Save requests") },
@@ -184,10 +185,53 @@ ApplicationWindow {
         bodyModeBox.currentIndex = modeIndex < 0 ? 0 : modeIndex
         keyInBox.currentIndex = backend.apiKeyIn === "query" ? 1 : 0
         applying = false
+        syncFolderBox()
     }
 
     function addRequest() {
         backend.addRequest()
+    }
+
+    property var folderChoiceIds: [""]
+    property var folderChoiceLabels: [qsTr("No folder")]
+
+    function folderPath(id, folders) {
+        const byId = {}
+        for (let i = 0; i < folders.length; ++i)
+            byId[folders[i].id] = folders[i]
+        const names = []
+        const seen = {}
+        let current = id
+        while (current && byId[current] && !seen[current]) {
+            seen[current] = true
+            const name = byId[current].name
+            names.unshift(name && name.length ? name : qsTr("Untitled"))
+            current = byId[current].parentId || ""
+        }
+        return names.join(" / ")
+    }
+
+    function reloadFolderChoices() {
+        const folders = backend.folders
+        const ids = [""]
+        const labels = [qsTr("No folder")]
+        for (let i = 0; i < folders.length; ++i) {
+            ids.push(folders[i].id)
+            labels.push(folderPath(folders[i].id, folders))
+        }
+        folderChoiceIds = ids
+        folderChoiceLabels = labels
+        syncFolderBox()
+    }
+
+    function syncFolderBox() {
+        if (!folderBox)
+            return
+        applying = true
+        const id = backend.currentRequestFolderId || ""
+        const index = folderChoiceIds.indexOf(id)
+        folderBox.currentIndex = index < 0 ? 0 : index
+        applying = false
     }
 
     function quit() {
@@ -219,6 +263,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Return"; onActivated: backend.sendOrCancel() }
     Shortcut { sequence: "Ctrl+Enter"; onActivated: backend.sendOrCancel() }
     Shortcut { sequence: "Ctrl+N"; onActivated: win.addRequest() }
+    Shortcut { sequence: "Ctrl+Shift+N"; onActivated: folderDialog.open() }
     Shortcut { sequence: "Ctrl+D"; onActivated: backend.duplicateRequest() }
     Shortcut { sequence: "Ctrl+Shift+Backspace"; enabled: backend.currentIndex >= 0; onActivated: deleteDialog.open() }
     Shortcut { sequence: "Ctrl+S"; onActivated: backend.saveNow() }
@@ -269,10 +314,18 @@ ApplicationWindow {
 
     Connections {
         target: translator
-        function onChanged() { Qt.callLater(win.reloadCombos) }
+        function onChanged() { Qt.callLater(function() { win.reloadCombos(); win.reloadFolderChoices() }) }
     }
 
-    Component.onCompleted: reloadFields()
+    Component.onCompleted: {
+        reloadFields()
+        reloadFolderChoices()
+    }
+
+    Connections {
+        target: backend
+        function onFoldersChanged() { win.reloadFolderChoices() }
+    }
 
     Item {
         anchors.fill: parent
@@ -293,12 +346,36 @@ ApplicationWindow {
                     anchors.margins: 12
                     spacing: 8
 
-                    Label {
-                        text: qsTr("Requests")
-                        font.pixelSize: theme.textSize + 2
-                        font.bold: true
-                        elide: Text.ElideRight
+                    RowLayout {
                         Layout.fillWidth: true
+                        spacing: 4
+                        Button {
+                            objectName: "folderUp"
+                            visible: backend.currentFolderId !== ""
+                            text: qsTr("Up")
+                            flat: true
+                            font.pixelSize: theme.textSize
+                            Material.roundedScale: theme.radius
+                            onClicked: backend.folderUp()
+                        }
+                        Label {
+                            text: backend.currentFolderId === ""
+                                  ? qsTr("Requests")
+                                  : (backend.currentFolderName.length ? backend.currentFolderName : qsTr("Untitled"))
+                            font.pixelSize: theme.textSize + 2
+                            font.bold: true
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                        Button {
+                            objectName: "deleteFolderButton"
+                            visible: backend.currentFolderId !== ""
+                            text: qsTr("Delete folder")
+                            flat: true
+                            font.pixelSize: theme.textSize
+                            Material.roundedScale: theme.radius
+                            onClicked: deleteFolderDialog.open()
+                        }
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -307,6 +384,13 @@ ApplicationWindow {
                             font.pixelSize: theme.textSize
                             Material.roundedScale: theme.radius
                             onClicked: win.addRequest()
+                        }
+                        Button {
+                            objectName: "newFolderButton"
+                            text: qsTr("Folder")
+                            font.pixelSize: theme.textSize
+                            Material.roundedScale: theme.radius
+                            onClicked: folderDialog.open()
                         }
                         Button {
                             text: qsTr("Delete")
@@ -318,66 +402,9 @@ ApplicationWindow {
                         Item { Layout.fillWidth: true }
                     }
 
-                    ListView {
-                        id: requestList
-                        objectName: "requestList"
+                    FolderList {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        clip: true
-                        spacing: 2
-                        model: backend
-                        currentIndex: backend.currentIndex
-                        boundsBehavior: Flickable.StopAtBounds
-
-                        delegate: Item {
-                            id: requestRow
-                            required property int index
-                            required property string name
-                            required property string method
-                            width: ListView.view.width
-                            height: 40
-
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: Math.min(4, theme.radius)
-                                color: requestRow.index === backend.currentIndex ? theme.colors.selection : "transparent"
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
-                                    spacing: 8
-                                    Label {
-                                        text: requestRow.method
-                                        color: win.methodColor(requestRow.method, theme.colors)
-                                        font.bold: true
-                                        font.pixelSize: Math.max(11, theme.textSize - 1)
-                                        Layout.preferredWidth: 68
-                                    }
-                                    Label {
-                                        text: requestRow.name.length ? requestRow.name : qsTr("Untitled")
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                        font.pixelSize: theme.textSize
-                                    }
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    preventStealing: true
-                                    onClicked: backend.currentIndex = requestRow.index
-                                }
-                            }
-                        }
-                    }
-
-                    Label {
-                        visible: backend.requestCount === 0
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.Wrap
-                        text: qsTr("Press Ctrl+N to add a request")
-                        color: theme.colors.muted
-                        font.pixelSize: theme.textSize
                     }
                 }
             }
@@ -452,6 +479,31 @@ ApplicationWindow {
                             selectByMouse: true
                             onTextEdited: if (!win.applying) backend.setName(text)
                             onAccepted: urlField.forceActiveFocus()
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            visible: backend.folderCount > 0
+                            Label {
+                                text: qsTr("Folder")
+                                font.pixelSize: theme.textSize
+                            }
+                            ComboBox {
+                                id: folderBox
+                                objectName: "folderBox"
+                                Layout.fillWidth: true
+                                model: win.folderChoiceLabels
+                                font.pixelSize: theme.textSize
+                                Material.roundedScale: theme.radius
+                                onActivated: {
+                                    if (win.applying)
+                                        return
+                                    const id = win.folderChoiceIds[currentIndex] || ""
+                                    if ((backend.currentRequestFolderId || "") !== id)
+                                        backend.setRequestFolder(backend.currentRequestId, id)
+                                }
+                            }
                         }
 
                         RowLayout {
@@ -1454,5 +1506,113 @@ ApplicationWindow {
         placeholder: qsTr("File path")
         acceptText: qsTr("Export")
         onAccepted: backend.exportDocsFile(path)
+    }
+
+
+    Dialog {
+        id: folderDialog
+        objectName: "folderDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        title: qsTr("New folder")
+        padding: 24
+        standardButtons: Dialog.NoButton
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        onOpened: {
+            folderNameField.text = ""
+            folderNameField.forceActiveFocus()
+        }
+        onAccepted: {
+            backend.addFolder(folderNameField.text)
+            folderNameField.text = ""
+        }
+
+        ColumnLayout {
+            implicitWidth: 360
+            spacing: 12
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            TextField {
+                id: folderNameField
+                objectName: "folderNameField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Name")
+                font.pixelSize: theme.textSize
+                Material.roundedScale: theme.radius
+                selectByMouse: true
+                onAccepted: folderDialog.accept()
+            }
+            DialogButtonBox {
+                Layout.fillWidth: true
+                LayoutMirroring.enabled: win.rightToLeft
+                Button {
+                    text: qsTr("Cancel")
+                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+                    font.pixelSize: theme.textSize
+                    Material.roundedScale: theme.radius
+                }
+                Button {
+                    text: qsTr("Add")
+                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                    font.pixelSize: theme.textSize
+                    Material.roundedScale: theme.radius
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: deleteFolderDialog
+        objectName: "deleteFolderDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        focus: true
+        title: qsTr("Delete folder")
+        padding: 24
+        standardButtons: Dialog.NoButton
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.color: theme.colors.selection
+            radius: theme.radius
+        }
+        onOpened: cancelDeleteFolder.forceActiveFocus()
+        onAccepted: backend.deleteFolder(backend.currentFolderId)
+
+        ColumnLayout {
+            implicitWidth: 400
+            spacing: 16
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("Delete %1? Everything inside moves up a level.").arg(backend.currentFolderName.length ? backend.currentFolderName : qsTr("Untitled"))
+                font.pixelSize: theme.textSize
+            }
+            DialogButtonBox {
+                Layout.fillWidth: true
+                LayoutMirroring.enabled: win.rightToLeft
+                Button {
+                    id: cancelDeleteFolder
+                    text: qsTr("Cancel")
+                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+                    font.pixelSize: theme.textSize
+                    Material.roundedScale: theme.radius
+                }
+                Button {
+                    text: qsTr("Delete")
+                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+                    font.pixelSize: theme.textSize
+                    Material.roundedScale: theme.radius
+                }
+            }
+        }
     }
 }
