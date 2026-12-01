@@ -2,6 +2,8 @@
 
 Send an HTTP request and read the response. Pick a method and a URL, add headers, a body, or a token, and send it from the keyboard.
 
+`share/demo-collection.json` is a made-up collection that uses every part of the window: folders, an environment, each body, each kind of auth, and checks. The names and tokens in it are examples.
+
 ![Omapi showing a request and its JSON response](screenshot.png)
 
 Write `{{name}}` in the URL, a header, or the body and set the value under Variables. Those variables are shared by every saved request. An environment above the editor overrides them on the next send and is saved with the requests; None uses only the shared variables. Requests are kept in `~/.local/share/omapi/collection.json` on this machine, including tokens, in plain text.

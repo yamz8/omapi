@@ -1,0 +1,32 @@
+[
+  {
+    "id": "demo-h1",
+    "requestId": "demo-list",
+    "method": "GET",
+    "url": "https://api.example.com/v1/users?active=true",
+    "status": 200,
+    "elapsedMs": 128,
+    "sentAt": "2026-12-01T09:14:00",
+    "error": ""
+  },
+  {
+    "id": "demo-h2",
+    "requestId": "demo-create",
+    "method": "POST",
+    "url": "https://api.example.com/v1/users",
+    "status": 201,
+    "elapsedMs": 86,
+    "sentAt": "2026-12-01T09:15:00",
+    "error": ""
+  },
+  {
+    "id": "demo-h3",
+    "requestId": "demo-health",
+    "method": "GET",
+    "url": "https://api.example.com/health",
+    "status": 0,
+    "elapsedMs": 30000,
+    "sentAt": "2026-12-01T09:16:00",
+    "error": "timeout"
+  }
+]

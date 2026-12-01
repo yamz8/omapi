@@ -1749,27 +1749,129 @@ void Backend::load() {
 }
 
 void Backend::loadDemo() {
-    m_variables->setPairs({{QStringLiteral("host"), QStringLiteral("https://api.example.com"), true}});
+    // Made-up, and it covers the window: folders, an environment that overrides
+    // a global, every body, every auth, and checks. Nothing here is a real account.
+    m_variables->setPairs({{QStringLiteral("trace"), QStringLiteral("demo"), true}});
+
+    Folder users{QStringLiteral("demo-users"), tr("Users"), {}};
+    Folder authFolder{QStringLiteral("demo-auth"), tr("Auth"), {}};
+    Folder bodies{QStringLiteral("demo-bodies"), tr("Bodies"), {}};
+    m_folders = {users, authFolder, bodies};
+
+    StoredEnvironment example;
+    example.id = QStringLiteral("demo-example");
+    example.name = tr("Example");
+    example.variables = {{QStringLiteral("host"), QStringLiteral("https://api.example.com"), true}};
+    StoredEnvironment local;
+    local.id = QStringLiteral("demo-local");
+    local.name = tr("Local");
+    local.variables = {{QStringLiteral("host"), QStringLiteral("http://127.0.0.1:8080"), true}};
+    m_environments = {example, local};
+    m_activeId = example.id;
+    loadEnvironmentEditor();
+
+    const QVector<Pair> accept{{QStringLiteral("Accept"), QStringLiteral("application/json"), true},
+                               {QStringLiteral("X-Trace"), QStringLiteral("{{trace}}"), true}};
+
     Request list;
     list.id = QStringLiteral("demo-list");
+    list.folderId = users.id;
     list.name = tr("List users");
     list.method = QStringLiteral("GET");
     list.url = QStringLiteral("{{host}}/v1/users?active=true");
     list.params = {{QStringLiteral("active"), QStringLiteral("true"), true}};
-    list.headers = {{QStringLiteral("Accept"), QStringLiteral("application/json"), true}};
+    list.headers = accept;
     list.auth = QStringLiteral("bearer");
     list.token = QStringLiteral("example-token");
+    list.checks = {{QStringLiteral("status"), {}, QStringLiteral("200")},
+                   {QStringLiteral("json"), QStringLiteral("users.0.name"), QStringLiteral("Ada Lovelace")}};
 
     Request create;
     create.id = QStringLiteral("demo-create");
+    create.folderId = users.id;
     create.name = tr("Create user");
     create.method = QStringLiteral("POST");
     create.url = QStringLiteral("{{host}}/v1/users");
-    create.headers = {{QStringLiteral("Accept"), QStringLiteral("application/json"), true}};
+    create.headers = accept;
     create.contentType = QStringLiteral("application/json");
     create.body = QStringLiteral("{\n  \"name\": \"Grace Hopper\",\n  \"active\": true\n}");
     create.auth = QStringLiteral("bearer");
     create.token = QStringLiteral("example-token");
+
+    Request replaceUser;
+    replaceUser.id = QStringLiteral("demo-replace");
+    replaceUser.folderId = users.id;
+    replaceUser.name = tr("Replace user");
+    replaceUser.method = QStringLiteral("PUT");
+    replaceUser.url = QStringLiteral("{{host}}/v1/users/2");
+    replaceUser.headers = accept;
+    replaceUser.contentType = QStringLiteral("application/json");
+    replaceUser.body = QStringLiteral("{\n  \"name\": \"Grace Hopper\",\n  \"active\": false\n}");
+    replaceUser.auth = QStringLiteral("bearer");
+    replaceUser.token = QStringLiteral("example-token");
+
+    Request signIn;
+    signIn.id = QStringLiteral("demo-basic");
+    signIn.folderId = authFolder.id;
+    signIn.name = tr("Sign in");
+    signIn.method = QStringLiteral("POST");
+    signIn.url = QStringLiteral("{{host}}/v1/session");
+    signIn.auth = QStringLiteral("basic");
+    signIn.username = QStringLiteral("ada");
+    signIn.password = QStringLiteral("example");
+
+    Request apiKey;
+    apiKey.id = QStringLiteral("demo-apikey");
+    apiKey.folderId = authFolder.id;
+    apiKey.name = tr("Call with an API key");
+    apiKey.method = QStringLiteral("GET");
+    apiKey.url = QStringLiteral("{{host}}/v1/account");
+    apiKey.auth = QStringLiteral("apikey");
+    apiKey.apiKeyName = QStringLiteral("X-Api-Key");
+    apiKey.apiKeyValue = QStringLiteral("example-key");
+    apiKey.apiKeyIn = QStringLiteral("header");
+
+    Request machine;
+    machine.id = QStringLiteral("demo-oauth");
+    machine.folderId = authFolder.id;
+    machine.name = tr("Machine token");
+    machine.method = QStringLiteral("GET");
+    machine.url = QStringLiteral("{{host}}/v1/account");
+    machine.auth = QStringLiteral("oauth");
+    machine.oauthTokenUrl = QStringLiteral("{{host}}/oauth/token");
+    machine.oauthClientId = QStringLiteral("example-client");
+    machine.oauthClientSecret = QStringLiteral("example-secret");
+    machine.oauthScope = QStringLiteral("users.read");
+
+    Request form;
+    form.id = QStringLiteral("demo-form");
+    form.folderId = bodies.id;
+    form.name = tr("Submit a form");
+    form.method = QStringLiteral("POST");
+    form.url = QStringLiteral("{{host}}/v1/users");
+    form.bodyMode = QStringLiteral("form");
+    form.formFields = {{QStringLiteral("name"), QStringLiteral("Grace Hopper"), true},
+                       {QStringLiteral("active"), QStringLiteral("true"), true}};
+
+    Request note;
+    note.id = QStringLiteral("demo-multipart");
+    note.folderId = bodies.id;
+    note.name = tr("Send a note");
+    note.method = QStringLiteral("POST");
+    note.url = QStringLiteral("{{host}}/v1/notes");
+    note.bodyMode = QStringLiteral("multipart");
+    note.formFields = {{QStringLiteral("title"), QStringLiteral("Hello"), true},
+                       {QStringLiteral("note"), QStringLiteral("A text part, not a file."), true}};
+
+    Request query;
+    query.id = QStringLiteral("demo-graphql");
+    query.folderId = bodies.id;
+    query.name = tr("Query users");
+    query.method = QStringLiteral("POST");
+    query.url = QStringLiteral("{{host}}/graphql");
+    query.bodyMode = QStringLiteral("graphql");
+    query.body = QStringLiteral("query Users($active: Boolean) {\n  users(active: $active) { id name }\n}");
+    query.graphqlVariables = QStringLiteral("{\n  \"active\": true\n}");
 
     Request health;
     health.id = QStringLiteral("demo-health");
@@ -1778,25 +1880,47 @@ void Backend::loadDemo() {
     health.url = QStringLiteral("{{host}}/health");
 
     beginResetModel();
-    m_requests = {list, create, health};
+    m_requests = {list, create, replaceUser, signIn, apiKey, machine, form, note, query, health};
     endResetModel();
     emit requestsChanged();
-    setCurrentIndex(0);
+    emit foldersChanged();
+    emit environmentsChanged();
 
-    const QByteArray body = QByteArrayLiteral("{\n  \"users\": [\n    {\"id\": 1, \"name\": \"Ada Lovelace\", \"active\": true},\n    {\"id\": 2, \"name\": \"Grace Hopper\", \"active\": true}\n  ]\n}");
-    m_status = 200;
-    m_statusText = reasonPhrase(200);
-    m_elapsedMs = 128;
-    m_sizeBytes = body.size();
-    m_finalUrl = QStringLiteral("https://api.example.com/v1/users?active=true");
-    m_responseHeadersText = QStringLiteral("content-type: application/json\nx-request-id: demo-7f3a");
-    m_body = QString::fromUtf8(body);
-    m_pretty = m_body;
-    m_json = true;
-    m_showPretty = true;
-    m_binary = false;
-    m_hasResponse = true;
-    emit responseChanged();
+    QString show = qEnvironmentVariable("OMAPI_LOOK_REQUEST");
+    if (qEnvironmentVariable("OMAPI_LOOK_FOLDER") == QLatin1String("root"))
+        show = QStringLiteral("demo-health");
+    if (show.isEmpty())
+        show = QStringLiteral("demo-list");
+    int index = 0;
+    for (int i = 0; i < m_requests.size(); ++i) {
+        if (m_requests.at(i).id == show) {
+            index = i;
+            break;
+        }
+    }
+    setCurrentFolder(m_requests.at(index).folderId);
+    setCurrentIndex(index);
+
+    // The painted response belongs to List users. Another request in the tour
+    // starts empty, so a form is not shown next to someone else's JSON.
+    if (m_requests.at(index).id == QLatin1String("demo-list")) {
+        const QByteArray body = QByteArrayLiteral("{\n  \"users\": [\n    {\"id\": 1, \"name\": \"Ada Lovelace\", \"active\": true},\n    {\"id\": 2, \"name\": \"Grace Hopper\", \"active\": true}\n  ]\n}");
+        m_status = 200;
+        m_statusText = reasonPhrase(200);
+        m_elapsedMs = 128;
+        m_sizeBytes = body.size();
+        m_finalUrl = QStringLiteral("https://api.example.com/v1/users?active=true");
+        m_responseHeadersText = QStringLiteral("content-type: application/json\nx-request-id: demo-7f3a");
+        m_body = QString::fromUtf8(body);
+        m_pretty = m_body;
+        m_json = true;
+        m_showPretty = true;
+        m_binary = false;
+        m_hasResponse = true;
+        m_checksPassed = 2;
+        m_checksFailed = 0;
+        emit responseChanged();
+    }
     if (qEnvironmentVariable("OMAPI_LOOK_UNSAVED") == QLatin1String("1"))
         failSave(tr("Read-only folder"));
 }

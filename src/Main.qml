@@ -267,8 +267,13 @@ ApplicationWindow {
             return Math.max(floor, Math.min(cap, headersEditor.fittedHeight))
         if (editorTab === 4)
             return Math.max(floor, Math.min(cap, variablesNote.implicitHeight + 8 + variablesEditor.fittedHeight))
-        const checksBody = backend.checks.length === 0 ? checksEmpty.implicitHeight : checksList.contentHeight
-        return Math.max(floor, Math.min(cap, checksNote.implicitHeight + checksAdd.implicitHeight + checksBody + 24))
+        // contentHeight is still 0 until the list has laid out, so a check row
+        // is reserved up front. Otherwise the second check is clipped.
+        const checksBody = backend.checks.length === 0
+                           ? checksEmpty.implicitHeight
+                           : Math.max(checksList.contentHeight, backend.checks.length * 48)
+        const checksFloor = backend.checks.length === 0 ? floor : 220
+        return Math.max(checksFloor, Math.min(cap, checksNote.implicitHeight + checksAdd.implicitHeight + checksBody + 24))
     }
 
     function fitEditor() {
@@ -418,6 +423,9 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
                         Button {
                             objectName: "deleteFolderButton"
                             visible: backend.currentFolderId !== ""
@@ -427,6 +435,7 @@ ApplicationWindow {
                             Material.roundedScale: theme.radius
                             onClicked: deleteFolderDialog.open()
                         }
+                        Item { Layout.fillWidth: true }
                         Button {
                             id: menuButton
                             objectName: "menuButton"
@@ -483,9 +492,13 @@ ApplicationWindow {
                 EnvironmentBar {
                     id: environmentBar
                     Layout.fillWidth: true
+                    Layout.fillHeight: false
                     Layout.leftMargin: 16
                     Layout.rightMargin: 16
                     Layout.topMargin: 16
+                    // The variable list must not take the request's height. A
+                    // fillHeight child inside it would otherwise grow without a cap.
+                    Layout.maximumHeight: environmentBar.implicitHeight
                 }
 
             StackLayout {
@@ -707,7 +720,7 @@ ApplicationWindow {
                             id: editorPane
                             clip: true
                             SplitView.fillWidth: true
-                            SplitView.minimumHeight: 72
+                            SplitView.minimumHeight: win.editorTab === 5 && backend.checks.length > 0 ? 200 : 72
                             SplitView.preferredHeight: 120
                             currentIndex: win.editorTab
 

@@ -90,6 +90,7 @@ ColumnLayout {
         visible: backend.activeEnvironmentIndex > 0
         Layout.fillWidth: true
         Layout.preferredHeight: 112
+        Layout.maximumHeight: 112
         pairModel: backend.environmentVariables
     }
 
