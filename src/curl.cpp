@@ -225,6 +225,30 @@ Tokens tokenize(const QString &command) {
                             continue;
                         }
                     }
+                    // \uHHHH and \UHHHHHHHH are how bash writes a character outside ASCII.
+                    if ((escaped == QLatin1Char('u') || escaped == QLatin1Char('U')) && i + 1 < command.size()) {
+                        const int most = escaped == QLatin1Char('u') ? 4 : 8;
+                        int digits = 0;
+                        while (digits < most && i + 1 + digits < command.size()
+                               && QStringLiteral("0123456789abcdefABCDEF").contains(command.at(i + 1 + digits)))
+                            ++digits;
+                        if (digits > 0) {
+                            const char32_t code = command.mid(i + 1, digits).toUInt(nullptr, 16);
+                            current += QString::fromUcs4(&code, 1);
+                            i += digits;
+                            continue;
+                        }
+                    }
+                    // \NNN is the same in octal, up to three digits.
+                    if (escaped >= QLatin1Char('0') && escaped <= QLatin1Char('7')) {
+                        int digits = 1;
+                        while (digits < 3 && i + digits < command.size() && command.at(i + digits) >= QLatin1Char('0')
+                               && command.at(i + digits) <= QLatin1Char('7'))
+                            ++digits;
+                        current += QChar(ushort(command.mid(i, digits).toUInt(nullptr, 8)));
+                        i += digits - 1;
+                        continue;
+                    }
                     current += ansiEscape(escaped);
                     continue;
                 }
@@ -939,8 +963,15 @@ QString exportPython(const Request &request) {
     if (request.auth == QLatin1String("basic"))
         lines << QStringLiteral("    auth=(") + quoteCode(request.username) + QStringLiteral(", ")
                 + quoteCode(request.password) + QStringLiteral("),");
-    if (!request.body.isEmpty())
-        lines << QStringLiteral("    data=") + quoteCode(request.body) + QLatin1Char(',');
+    if (!request.body.isEmpty()) {
+        // requests encodes a str body as Latin-1 and fails on anything else,
+        // so a body with other characters is handed over as UTF-8 bytes.
+        bool ascii = true;
+        for (const QChar ch : request.body)
+            ascii = ascii && ch.unicode() < 0x80;
+        lines << QStringLiteral("    data=") + quoteCode(request.body)
+                     + (ascii ? QString() : QStringLiteral(".encode(\"utf-8\")")) + QLatin1Char(',');
+    }
     lines << QStringLiteral(")");
     return lines.join(QLatin1Char('\n'));
 }

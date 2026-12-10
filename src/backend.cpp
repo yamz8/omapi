@@ -45,6 +45,15 @@ const QStringList &methods() {
     return names;
 }
 
+// The seven in the list, or any other HTTP token: an imported PROPFIND or
+// PURGE is sent as written and survives a save.
+bool isMethod(const QString &method) {
+    if (methods().contains(method))
+        return true;
+    static const QRegularExpression token(QStringLiteral("^[A-Z][A-Z0-9_-]{0,31}$"));
+    return token.match(method).hasMatch();
+}
+
 QString reasonPhrase(int status) {
     switch (status) {
     case 200: return QStringLiteral("OK");
@@ -317,9 +326,10 @@ QString indentJson(const QString &json) {
 bool isUtf8(const QByteArray &bytes) {
     if (bytes.contains('\0'))
         return false;
-    QStringDecoder decoder(QStringDecoder::Utf8);
-    decoder.decode(bytes);
-    return !decoder.hasError();
+    // An invalid sequence decodes to U+FFFD, which does not encode back to the same bytes.
+    // A byte order mark is dropped by the decoder, so it is left out of the comparison.
+    const QByteArray body = bytes.startsWith("\xEF\xBB\xBF") ? bytes.mid(3) : bytes;
+    return QString::fromUtf8(bytes).toUtf8() == body;
 }
 
 } // namespace
@@ -542,7 +552,7 @@ void Backend::setName(const QString &name) {
 
 void Backend::setMethod(const QString &method) {
     const QString upper = method.toUpper();
-    if (!hasCurrent() || !methods().contains(upper) || m_requests.at(m_current).method == upper)
+    if (!hasCurrent() || !isMethod(upper) || m_requests.at(m_current).method == upper)
         return;
     m_requests[m_current].method = upper;
     const QModelIndex idx = index(m_current);
@@ -1201,7 +1211,7 @@ void Backend::send() {
         network.setRawHeader(header.key.toUtf8(), header.value.toUtf8());
     }
     if (!hasUserAgent)
-        network.setRawHeader("User-Agent", "omapi/0.1.0");
+        network.setRawHeader("User-Agent", "omapi/0.1.1");
     // Auth is applied after the user's headers so a Bearer or Basic choice
     // wins over a stale Authorization row.
     if (request.auth == QLatin1String("bearer") || request.auth == QLatin1String("oauth"))
@@ -1398,16 +1408,36 @@ void Backend::onFinished() {
     }
     m_responseHeadersText = lines.join(QLatin1Char('\n'));
 
-    if (!isUtf8(bytes)) {
+    // Text that is not UTF-8 is still text: a page in Latin-1 or Shift_JIS
+    // says so in its Content-Type, and is read in that encoding.
+    QString decoded;
+    bool text = isUtf8(bytes);
+    if (text) {
+        decoded = QString::fromUtf8(bytes);
+    } else if (!bytes.contains('\0')) {
+        const QString type = QString::fromLatin1(reply->rawHeader("Content-Type")).toLower();
+        static const QRegularExpression charsetPattern(QStringLiteral("charset\\s*=\\s*\"?([^\\s;\"]+)"));
+        const QString charset = charsetPattern.match(type).captured(1);
+        const bool textual = type.startsWith(QLatin1String("text/")) || type.contains(QLatin1String("json"))
+            || type.contains(QLatin1String("xml")) || type.contains(QLatin1String("javascript"));
+        if (!charset.isEmpty() || textual) {
+            QStringDecoder decoder(charset.toLatin1().constData());
+            if (!decoder.isValid())
+                decoder = QStringDecoder(QStringDecoder::Latin1);
+            decoded = decoder.decode(bytes);
+            text = !decoder.hasError();
+        }
+    }
+    if (!text) {
         m_binary = true;
         m_body.clear();
         m_pretty.clear();
         m_json = false;
     } else {
         m_binary = false;
-        m_body = QString::fromUtf8(bytes);
+        m_body = decoded;
         QJsonParseError parseError;
-        const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
+        const QJsonDocument document = QJsonDocument::fromJson(decoded.toUtf8(), &parseError);
         m_json = parseError.error == QJsonParseError::NoError && (document.isObject() || document.isArray());
         m_pretty = m_json ? indentJson(m_body) : QString();
     }
@@ -2408,7 +2438,7 @@ bool Backend::readCollection(const QByteArray &bytes) {
             request.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         request.name = object.value(QStringLiteral("name")).toString();
         request.method = object.value(QStringLiteral("method")).toString(QStringLiteral("GET")).toUpper();
-        if (!methods().contains(request.method))
+        if (!isMethod(request.method))
             request.method = QStringLiteral("GET");
         request.url = object.value(QStringLiteral("url")).toString();
         request.params = pairsFromJson(object.value(QStringLiteral("params")).toArray());

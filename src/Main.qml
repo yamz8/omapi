@@ -38,6 +38,9 @@ ApplicationWindow {
     property bool forceQuit: false
 
     readonly property var methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+    // An imported request may use another method, such as PROPFIND. It is listed while that request is open.
+    readonly property var methodChoices: backend.method === "" || methods.indexOf(backend.method) >= 0
+                                         ? methods : methods.concat([backend.method])
     readonly property var authValues: ["none", "bearer", "basic", "apikey", "oauth"]
     readonly property var bodyModes: ["raw", "form", "multipart", "graphql"]
     readonly property var contentTypes: ["", "application/json", "text/plain", "application/xml", "application/x-www-form-urlencoded"]
@@ -188,7 +191,7 @@ ApplicationWindow {
 
     function reloadCombos() {
         applying = true
-        methodBox.currentIndex = Math.max(0, methods.indexOf(backend.method))
+        methodBox.currentIndex = Math.max(0, methodChoices.indexOf(backend.method))
         const authIndex = authValues.indexOf(backend.auth)
         authBox.currentIndex = authIndex < 0 ? 0 : authIndex
         const typeIndex = contentTypes.indexOf(backend.contentType)
@@ -638,7 +641,8 @@ ApplicationWindow {
                             Pick {
                                 id: methodBox
                                 objectName: "methodBox"
-                                model: win.methods
+                                model: win.methodChoices
+                                onModelChanged: win.reloadCombos()
                                 strong: true
                                 textColor: win.methodColor(backend.method, theme.colors)
                                 Layout.preferredWidth: Math.round(theme.textSize * 8.6)

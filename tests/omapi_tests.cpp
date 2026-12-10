@@ -406,6 +406,52 @@ private slots:
         QVERIFY2(copied.contains("application/x-www-form-urlencoded"), qPrintable(copied));
     }
 
+    void otherMethodsAndEscapesSurviveAnImport() {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("collection.json");
+        {
+            Backend backend(file);
+            backend.addRequest();
+            QVERIFY(backend.importCurlCommand(
+                "curl -X PROPFIND https://example.com/dav -d $'caf\\u00e9 \\U0001F600 \\101'"));
+            QCOMPARE(backend.method(), QString("PROPFIND"));
+            QCOMPARE(backend.body(), QString::fromUtf8("caf\u00e9 \U0001F600 A"));
+            // The Python snippet hands a body like that over as bytes.
+            backend.copyRequestAs("python");
+            QVERIFY(QGuiApplication::clipboard()->text().contains(".encode(\"utf-8\")"));
+            backend.setMethod("not a method");
+            QCOMPARE(backend.method(), QString("PROPFIND"));
+            QVERIFY(backend.saveNow());
+        }
+        Backend again(file);
+        again.setCurrentIndex(again.requestCount() - 1);
+        QCOMPARE(again.method(), QString("PROPFIND"));
+    }
+
+    void latin1TextIsReadAsText() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        connect(&server, &QTcpServer::newConnection, &server, [&server] {
+            QTcpSocket *sock = server.nextPendingConnection();
+            connect(sock, &QTcpSocket::readyRead, sock, [sock] {
+                if (!sock->peek(65536).contains("\r\n\r\n"))
+                    return;
+                sock->readAll();
+                sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=ISO-8859-1\r\n"
+                            "Content-Length: 4\r\nConnection: close\r\n\r\ncaf\xe9");
+                sock->disconnectFromHost();
+            });
+        });
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.setUrl(QStringLiteral("http://127.0.0.1:%1/").arg(server.serverPort()));
+        backend.send();
+        QTRY_VERIFY(backend.hasResponse());
+        QVERIFY(!backend.binary());
+        QCOMPARE(backend.responseBody(), QString::fromUtf8("caf\u00e9"));
+    }
+
     void untickedParamSurvivesTypingInTheUrl() {
         QTemporaryDir dir;
         Backend backend(dir.filePath("collection.json"));
@@ -485,7 +531,7 @@ private slots:
         QVERIFY(http.captured.contains("Authorization: Bearer sekrit"));
         QVERIFY(http.captured.contains("Content-Type: application/json"));
         QVERIFY(http.captured.contains("X-Trace: demo"));
-        QVERIFY(http.captured.contains("User-Agent: omapi/0.1.0"));
+        QVERIFY(http.captured.contains("User-Agent: omapi/0.1.1"));
         QVERIFY(http.captured.endsWith("{\"name\":\"Ada\"}"));
         QVERIFY(!backend.busy());
     }
