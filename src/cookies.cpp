@@ -82,6 +82,8 @@ bool CookieJar::save() const {
     const QByteArray data = toJson();
     if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
         return false;
+    // Private to the user: it can hold tokens in URLs and session cookies.
+    QFile::setPermissions(m_path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     return true;
 }
 

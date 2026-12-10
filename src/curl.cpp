@@ -831,11 +831,22 @@ CurlImport importCurl(const QString &command) {
             const bool hasAttached = eq >= 0;
             const QString name = hasAttached ? body.left(eq) : body;
             const QString attached = hasAttached ? body.mid(eq + 1) : QString();
-            const LongOpt kind = classifyLong(name);
-            if (kind == LongOpt::Unknown) {
-                error = QStringLiteral("Unknown option: --%1").arg(name);
-                break;
+            if (name == QLatin1String("json")) {
+                // --json is --data with the two JSON headers.
+                QString value;
+                if (!takeValue(args, &i, hasAttached, attached, QStringLiteral("--json"), &value, &error))
+                    break;
+                addData(&parsed, value);
+                addHeader(&parsed, QStringLiteral("Content-Type: application/json"));
+                addHeader(&parsed, QStringLiteral("Accept: application/json"));
+                continue;
             }
+            const LongOpt kind = classifyLong(name);
+            // curl has hundreds of options, and most say how to connect
+            // rather than what to send. One this does not know is passed
+            // over, so a command copied from a browser or a README imports.
+            if (kind == LongOpt::Unknown)
+                continue;
             if (kind == LongOpt::Flag || kind == LongOpt::Get || kind == LongOpt::Head) {
                 if (hasAttached) {
                     error = QStringLiteral("Option --%1 does not take a value").arg(name);
@@ -859,10 +870,8 @@ CurlImport importCurl(const QString &command) {
             for (int j = 1; j < arg.size(); ++j) {
                 const QChar letter = arg.at(j);
                 const ShortOpt kind = classifyShort(letter);
-                if (kind == ShortOpt::Unknown) {
-                    error = QStringLiteral("Unknown option: -%1").arg(letter);
-                    break;
-                }
+                if (kind == ShortOpt::Unknown)
+                    continue;
                 if (kind == ShortOpt::Flag) {
                     continue;
                 }

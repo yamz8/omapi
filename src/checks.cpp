@@ -82,6 +82,19 @@ CheckResult checkJson(const Check &check, const QByteArray &body) {
     if (!check.path.isEmpty()) {
         QString walked;
         for (const QString &key : check.path.split(QLatin1Char('.'))) {
+            // users.0.name: a number steps into an array.
+            if (current.isArray()) {
+                bool isIndex = false;
+                const int at = key.toInt(&isIndex);
+                if (!walked.isEmpty())
+                    walked += QLatin1Char('.');
+                walked += key;
+                const QJsonArray array = current.toArray();
+                if (!isIndex || at < 0 || at >= array.size())
+                    return {false, walked + QStringLiteral(" is missing")};
+                current = array.at(at);
+                continue;
+            }
             if (!current.isObject()) {
                 const QString where = walked.isEmpty() ? QStringLiteral("response") : walked;
                 return {false, where + QStringLiteral(" is not an object")};

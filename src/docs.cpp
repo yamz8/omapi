@@ -46,8 +46,6 @@ void writeRequest(QString *out, const Request &request) {
     *out += QStringLiteral("URL: ") + request.url + QStringLiteral("\n\n");
     if (request.auth == QLatin1String("bearer")) {
         *out += QStringLiteral("Auth: Bearer\n\n");
-        if (!request.token.isEmpty())
-            *out += QStringLiteral("Token: ") + request.token + QStringLiteral("\n\n");
     } else if (request.auth == QLatin1String("basic")) {
         *out += QStringLiteral("Auth: Basic\n\n");
         if (!request.username.isEmpty())

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 ApplicationWindow {
     id: win
@@ -24,12 +25,15 @@ ApplicationWindow {
     Material.background: theme.background
     Material.foreground: theme.foreground
 
+    // Secondary text and hairlines come from the foreground, so they read on
+    // every theme; a theme's own muted color is often too faint for text.
+    readonly property color dim: Qt.alpha(theme.foreground, 0.62)
+    readonly property color line: Qt.alpha(theme.foreground, 0.14)
+    readonly property int rowHeight: Math.round(theme.textSize * 2.7)
+
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     property int editorTab: 0
     property int responseTab: 0
-    // Set when the split handle is dragged, so a later row does not snap the
-    // panes back. Switching tabs clears it: body wants room, a list does not.
-    property bool editorSizedByUser: false
     property bool applying: false
     property bool forceQuit: false
 
@@ -100,6 +104,8 @@ ApplicationWindow {
             return qsTr("Could not read that cURL command: %1").arg(backend.errorDetail)
         if (code === "postman")
             return qsTr("Could not read that Postman collection: %1").arg(backend.errorDetail)
+        if (code === "picker")
+            return qsTr("Could not open the file dialog: %1").arg(backend.errorDetail)
         if (code === "export")
             return qsTr("Could not write that file: %1").arg(backend.errorDetail)
         if (code === "timeout")
@@ -134,7 +140,7 @@ ApplicationWindow {
             return colors.red
         if (method === "OPTIONS")
             return colors.cyan
-        return colors.muted
+        return Qt.alpha(theme.foreground, 0.6)
     }
 
     function statusColor(code, colors) {
@@ -146,7 +152,7 @@ ApplicationWindow {
             return colors.orange
         if (code >= 500)
             return colors.red
-        return colors.muted
+        return Qt.alpha(theme.foreground, 0.6)
     }
 
     function formatSize(bytes, language) {
@@ -251,37 +257,6 @@ ApplicationWindow {
         backend.copyToClipboard(responseText)
     }
 
-    // A list sizes to its rows. Body and auth ask for room, and the handle can
-    // still give them more. Capped so a long list scrolls instead of hiding
-    // the response.
-    readonly property int editorPreferred: {
-        const floor = 72
-        const cap = 280
-        if (editorTab === 2)
-            return 280
-        if (editorTab === 3)
-            return Math.max(floor, Math.min(cap, authColumn.implicitHeight))
-        if (editorTab === 0)
-            return Math.max(floor, Math.min(cap, paramsEditor.fittedHeight))
-        if (editorTab === 1)
-            return Math.max(floor, Math.min(cap, headersEditor.fittedHeight))
-        if (editorTab === 4)
-            return Math.max(floor, Math.min(cap, variablesNote.implicitHeight + 8 + variablesEditor.fittedHeight))
-        // contentHeight is still 0 until the list has laid out, so a check row
-        // is reserved up front. Otherwise the second check is clipped.
-        const checksBody = backend.checks.length === 0
-                           ? checksEmpty.implicitHeight
-                           : Math.max(checksList.contentHeight, backend.checks.length * 48)
-        const checksFloor = backend.checks.length === 0 ? floor : 220
-        return Math.max(checksFloor, Math.min(cap, checksNote.implicitHeight + checksAdd.implicitHeight + checksBody + 24))
-    }
-
-    function fitEditor() {
-        if (editorSizedByUser)
-            return
-        editorPane.SplitView.preferredHeight = editorPreferred
-    }
-
     function toggleHistory() {
         if (historyPane.opened)
             historyPane.close()
@@ -289,25 +264,32 @@ ApplicationWindow {
             historyPane.open()
     }
 
-    // Open into the editor, below the environment bar. Starting at the button
-    // cut through that bar and left Add sticking out of the menu.
     function openMenu() {
-        const menuWidth = Math.max(appMenu.implicitWidth, 440)
-        const menuHeight = Math.max(appMenu.implicitHeight, 360)
-        const origin = menuButton.mapToItem(Overlay.overlay, win.rightToLeft ? 0 : menuButton.width, 0)
-        const belowBar = environmentBar.mapToItem(Overlay.overlay, 0, environmentBar.height).y + 8
-        let x = win.rightToLeft ? origin.x - menuWidth : origin.x
-        x = Math.max(8, Math.min(x, Overlay.overlay.width - menuWidth - 8))
-        let y = Math.max(menuButton.mapToItem(Overlay.overlay, 0, menuButton.height).y, belowBar)
-        if (y + menuHeight > Overlay.overlay.height - 8)
-            y = Math.max(8, Overlay.overlay.height - menuHeight - 8)
-        appMenu.popup(Overlay.overlay, x, y)
+        appMenu.popup(menuButton, 0, menuButton.height + 4)
     }
 
     function runAll() {
         runDialog.open()
         backend.runAll()
     }
+
+    // Index 0 is None, then the saved names, matching activeEnvironmentIndex.
+    readonly property var environmentChoices: {
+        const names = [qsTr("No environment")]
+        const stored = backend.environmentNames
+        for (let i = 0; i < stored.length; ++i)
+            names.push(stored[i].length ? stored[i] : qsTr("Untitled"))
+        return names
+    }
+
+    function syncEnvironment() {
+        applying = true
+        environmentBox.currentIndex = backend.activeEnvironmentIndex
+        if (!environmentNameField.activeFocus)
+            environmentNameField.text = backend.activeEnvironmentName
+        applying = false
+    }
+    onEnvironmentChoicesChanged: Qt.callLater(win.syncEnvironment)
 
     Shortcut { sequence: "Ctrl+Return"; onActivated: backend.sendOrCancel() }
     Shortcut { sequence: "Ctrl+Enter"; onActivated: backend.sendOrCancel() }
@@ -316,8 +298,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+D"; onActivated: backend.duplicateRequest() }
     Shortcut { sequence: "Ctrl+Shift+Backspace"; enabled: backend.currentIndex >= 0; onActivated: deleteDialog.open() }
     Shortcut { sequence: "Ctrl+S"; onActivated: backend.saveNow() }
-    Shortcut { sequence: "Ctrl+Up"; onActivated: backend.selectPrevious() }
-    Shortcut { sequence: "Ctrl+Down"; onActivated: backend.selectNext() }
+    Shortcut { sequence: "Ctrl+Up"; onActivated: tree.step(-1) }
+    Shortcut { sequence: "Ctrl+Down"; onActivated: tree.step(1) }
     Shortcut { sequence: "Ctrl+1"; onActivated: win.editorTab = 0 }
     Shortcut { sequence: "Ctrl+2"; onActivated: win.editorTab = 1 }
     Shortcut { sequence: "Ctrl+3"; onActivated: win.editorTab = 2 }
@@ -328,13 +310,13 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+Enter"; onActivated: win.runAll() }
     Shortcut { sequence: "Ctrl+M"; onActivated: backend.toggleMock() }
     Shortcut { sequence: "Ctrl+Shift+I"; onActivated: importDialog.open() }
-    Shortcut { sequence: "Ctrl+Shift+O"; onActivated: postmanImportDialog.open() }
-    Shortcut { sequence: "Ctrl+Shift+P"; onActivated: postmanExportDialog.open() }
-    Shortcut { sequence: "Ctrl+Shift+K"; onActivated: docsExportDialog.open() }
-    Shortcut { sequence: "Ctrl+Shift+E"; onActivated: exportDialog.open() }
-    Shortcut { sequence: "Ctrl+Shift+G"; onActivated: environmentBar.focusEnvironment() }
+    Shortcut { sequence: "Ctrl+Shift+O"; onActivated: backend.chooseFile("import-postman") }
+    Shortcut { sequence: "Ctrl+Shift+P"; onActivated: backend.chooseFile("export-postman") }
+    Shortcut { sequence: "Ctrl+Shift+K"; onActivated: backend.chooseFile("export-docs") }
+    Shortcut { sequence: "Ctrl+Shift+E"; enabled: backend.currentIndex >= 0; onActivated: exportDialog.open() }
+    Shortcut { sequence: "Ctrl+Shift+G"; onActivated: environmentBox.forceActiveFocus() }
     Shortcut { sequence: "Ctrl+Shift+C"; onActivated: win.copyResponse() }
-    Shortcut { sequence: "Ctrl+Shift+H"; context: Qt.ApplicationShortcut; onActivated: win.toggleHistory() }
+    Shortcut { sequence: "Ctrl+Shift+H"; onActivated: win.toggleHistory() }
     Shortcut { sequence: "F1"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+?"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: win.quit() }
@@ -359,28 +341,80 @@ ApplicationWindow {
                 urlField.text = backend.url
         }
         function onRequestAdded() { urlField.forceActiveFocus() }
+        function onFoldersChanged() { win.reloadFolderChoices() }
+        function onEnvironmentsChanged() { Qt.callLater(win.syncEnvironment) }
     }
 
     Connections {
         target: translator
-        function onChanged() { Qt.callLater(function() { win.reloadCombos(); win.reloadFolderChoices() }) }
+        function onChanged() {
+            Qt.callLater(function() {
+                win.reloadCombos()
+                win.reloadFolderChoices()
+                win.syncEnvironment()
+            })
+        }
+    }
+
+    // JSON is colored in the body you write and the one that comes back.
+    property var requestColors: null
+    property var responseColors: null
+    Binding { target: win.requestColors; property: "colors"; value: theme.colors; when: win.requestColors !== null }
+    Binding {
+        target: win.requestColors
+        property: "active"
+        value: backend.bodyMode === "raw" && backend.contentType === "application/json"
+        when: win.requestColors !== null
+    }
+    Binding { target: win.responseColors; property: "colors"; value: theme.colors; when: win.responseColors !== null }
+    Binding {
+        target: win.responseColors
+        property: "active"
+        value: backend.json && win.responseTab === 0
+        when: win.responseColors !== null
     }
 
     Component.onCompleted: {
         reloadFields()
         reloadFolderChoices()
-        fitEditor()
+        syncEnvironment()
+        requestColors = backend.highlighter(bodyField.textDocument)
+        responseColors = backend.highlighter(responseBody.textDocument)
     }
 
-    onEditorTabChanged: {
-        editorSizedByUser = false
-        fitEditor()
+    // A tab along the top of a pane: the open one is underlined.
+    component TabChip: T.AbstractButton {
+        id: chip
+        property bool active: false
+        implicitHeight: win.rowHeight
+        implicitWidth: Math.ceil(chipLabel.implicitWidth) + 20
+        hoverEnabled: true
+        contentItem: Text {
+            id: chipLabel
+            text: chip.text
+            font.pixelSize: theme.textSize
+            font.weight: Font.Medium
+            color: chip.active || chip.hovered || chip.visualFocus ? theme.foreground : win.dim
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Item {
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width - 16
+                height: 2
+                radius: 1
+                color: theme.accent
+                visible: chip.active
+            }
+        }
     }
-    onEditorPreferredChanged: fitEditor()
 
-    Connections {
-        target: backend
-        function onFoldersChanged() { win.reloadFolderChoices() }
+    // A caption beside its field in a form.
+    component FormLabel: Label {
+        color: win.dim
+        Layout.alignment: Qt.AlignVCenter
     }
 
     Item {
@@ -393,87 +427,88 @@ ApplicationWindow {
             spacing: 0
 
             Rectangle {
-                Layout.preferredWidth: 280
+                Layout.preferredWidth: 264
                 Layout.fillHeight: true
-                color: theme.background
+                color: Qt.alpha(theme.foreground, 0.03)
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 12
+                    anchors.margins: 10
                     spacing: 8
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 4
-                        Button {
-                            objectName: "folderUp"
-                            visible: backend.currentFolderId !== ""
-                            text: qsTr("Up")
-                            flat: true
-                            font.pixelSize: theme.textSize
-                            Material.roundedScale: theme.radius
-                            onClicked: backend.folderUp()
-                        }
+                        spacing: 2
                         Label {
-                            text: backend.currentFolderId === ""
-                                  ? qsTr("Requests")
-                                  : (backend.currentFolderName.length ? backend.currentFolderName : qsTr("Untitled"))
-                            font.pixelSize: theme.textSize + 2
+                            text: qsTr("Requests")
                             font.bold: true
+                            leftPadding: 6
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Button {
-                            objectName: "deleteFolderButton"
-                            visible: backend.currentFolderId !== ""
-                            text: qsTr("Delete folder")
-                            flat: true
-                            font.pixelSize: theme.textSize
-                            Material.roundedScale: theme.radius
-                            onClicked: deleteFolderDialog.open()
-                        }
-                        Item { Layout.fillWidth: true }
-                        Button {
-                            id: menuButton
-                            objectName: "menuButton"
-                            text: qsTr("Menu")
-                            flat: true
-                            font.pixelSize: theme.textSize
-                            Material.roundedScale: theme.radius
-                            onClicked: win.openMenu()
-                        }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Button {
+                        Btn {
+                            quiet: true
                             text: qsTr("New")
-                            font.pixelSize: theme.textSize
-                            Material.roundedScale: theme.radius
+                            leftPadding: 8
+                            rightPadding: 8
                             onClicked: win.addRequest()
                         }
-                        Button {
+                        Btn {
                             objectName: "newFolderButton"
+                            quiet: true
                             text: qsTr("Folder")
-                            font.pixelSize: theme.textSize
-                            Material.roundedScale: theme.radius
+                            leftPadding: 8
+                            rightPadding: 8
                             onClicked: folderDialog.open()
                         }
-                        Button {
-                            text: qsTr("Delete")
-                            enabled: backend.currentIndex >= 0
-                            font.pixelSize: theme.textSize
-                            Material.roundedScale: theme.radius
-                            onClicked: deleteDialog.open()
+                        Btn {
+                            id: menuButton
+                            objectName: "menuButton"
+                            quiet: true
+                            leftPadding: 0
+                            rightPadding: 0
+                            Accessible.name: qsTr("Menu")
+                            onClicked: win.openMenu()
+                            contentItem: Item {
+                                implicitWidth: 16
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 3
+                                    Repeater {
+                                        model: 3
+                                        Rectangle { width: 3; height: 3; radius: 1.5; color: theme.foreground }
+                                    }
+                                }
+                            }
                         }
-                        Item { Layout.fillWidth: true }
                     }
 
-                    FolderList {
+                    RequestTree {
+                        id: tree
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        onDeleteRequestAsked: deleteDialog.open()
+                        onDeleteFolderAsked: deleteFolderDialog.open()
+                    }
+
+                    RowLayout {
+                        visible: backend.mockRunning
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 6
+                        spacing: 8
+                        Rectangle {
+                            implicitWidth: 8
+                            implicitHeight: 8
+                            radius: 4
+                            color: theme.colors.green
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WrapAnywhere
+                            text: qsTr("Mocking at %1").arg(backend.mockUrl)
+                            color: win.dim
+                            font.pixelSize: Math.max(11, theme.textSize - 1)
+                        }
                     }
                 }
             }
@@ -481,7 +516,7 @@ ApplicationWindow {
             Rectangle {
                 Layout.preferredWidth: 1
                 Layout.fillHeight: true
-                color: theme.colors.selection
+                color: win.line
             }
 
             ColumnLayout {
@@ -489,86 +524,82 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 spacing: 0
 
-                EnvironmentBar {
-                    id: environmentBar
-                    Layout.fillWidth: true
-                    Layout.fillHeight: false
-                    Layout.leftMargin: 16
-                    Layout.rightMargin: 16
-                    Layout.topMargin: 16
-                    // The variable list must not take the request's height. A
-                    // fillHeight child inside it would otherwise grow without a cap.
-                    Layout.maximumHeight: environmentBar.implicitHeight
-                }
-
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: backend.requestCount === 0 ? 0 : 1
 
                 Item {
-                    Label {
-                        id: emptyHint
-                        objectName: "emptyHint"
+                    ColumnLayout {
                         anchors.centerIn: parent
                         width: Math.min(420, parent.width - 64)
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.Wrap
-                        text: qsTr("Press Ctrl+N to add a request")
-                        color: theme.colors.muted
-                        font.pixelSize: theme.textSize + 2
-                    }
-                    Label {
-                        objectName: "emptyError"
-                        anchors.top: emptyHint.bottom
-                        anchors.topMargin: 16
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(420, parent.width - 64)
-                        visible: win.errorText !== ""
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.Wrap
-                        text: win.errorText
-                        color: theme.colors.red
-                        font.pixelSize: theme.textSize
+                        spacing: 12
+                        Label {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: "Omapi"
+                            font.bold: true
+                            font.pixelSize: theme.textSize + 10
+                        }
+                        Label {
+                            id: emptyHint
+                            objectName: "emptyHint"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            text: qsTr("Press Ctrl+N to add a request")
+                            color: win.dim
+                            font.pixelSize: theme.textSize + 1
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            text: qsTr("Ctrl+Shift+I imports a cURL command, and F1 lists every shortcut.")
+                            color: win.dim
+                        }
+                        Label {
+                            objectName: "emptyError"
+                            Layout.fillWidth: true
+                            visible: win.errorText !== ""
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            text: win.errorText
+                            color: theme.colors.red
+                        }
                     }
                 }
 
                 Item {
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 16
-                        anchors.bottomMargin: 16
-                        anchors.topMargin: 8
-                        spacing: 8
-
-                        TextField {
-                            id: nameField
-                            objectName: "nameField"
-                            Layout.fillWidth: true
-                            placeholderText: qsTr("Name")
-                            font.pixelSize: theme.textSize
-                            Material.roundedScale: theme.radius
-                            selectByMouse: true
-                            onTextEdited: if (!win.applying) backend.setName(text)
-                            onAccepted: urlField.forceActiveFocus()
-                        }
+                        anchors.margins: 14
+                        anchors.topMargin: 10
+                        spacing: 10
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
-                            visible: backend.folderCount > 0
-                            Label {
-                                text: qsTr("Folder")
-                                font.pixelSize: theme.textSize
+                            Field {
+                                id: nameField
+                                objectName: "nameField"
+                                plain: true
+                                Layout.fillWidth: true
+                                leftPadding: 6
+                                placeholderText: qsTr("Name")
+                                font.pixelSize: theme.textSize + 2
+                                font.bold: true
+                                onTextEdited: if (!win.applying) backend.setName(text)
+                                onAccepted: urlField.forceActiveFocus()
                             }
-                            ComboBox {
+                            Pick {
                                 id: folderBox
                                 objectName: "folderBox"
-                                Layout.fillWidth: true
+                                visible: backend.folderCount > 0
+                                Layout.preferredWidth: 170
                                 model: win.folderChoiceLabels
-                                font.pixelSize: theme.textSize
-                                Material.roundedScale: theme.radius
+                                textColor: win.dim
+                                Accessible.name: qsTr("Folder")
                                 onActivated: {
                                     if (win.applying)
                                         return
@@ -577,29 +608,35 @@ ApplicationWindow {
                                         backend.setRequestFolder(backend.currentRequestId, id)
                                 }
                             }
+                            Pick {
+                                id: environmentBox
+                                objectName: "environmentBox"
+                                Layout.preferredWidth: 170
+                                model: win.environmentChoices
+                                textColor: backend.activeEnvironmentIndex > 0 ? theme.foreground : win.dim
+                                Accessible.name: qsTr("Environment")
+                                onActivated: if (!win.applying) backend.activeEnvironmentIndex = currentIndex
+                            }
                         }
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
-                            ComboBox {
+                            Pick {
                                 id: methodBox
                                 objectName: "methodBox"
                                 model: win.methods
-                                Layout.preferredWidth: 132
-                                font.pixelSize: theme.textSize
-                                Material.roundedScale: theme.radius
+                                strong: true
+                                textColor: win.methodColor(backend.method, theme.colors)
+                                Layout.preferredWidth: Math.round(theme.textSize * 8.6)
                                 onActivated: if (!win.applying) backend.setMethod(currentText)
                             }
-                            TextField {
+                            Field {
                                 id: urlField
                                 objectName: "urlField"
                                 Layout.fillWidth: true
                                 placeholderText: qsTr("URL")
                                 font.family: "monospace"
-                                font.pixelSize: theme.textSize
-                                Material.roundedScale: theme.radius
-                                selectByMouse: true
                                 onTextEdited: if (!win.applying) backend.setUrl(text)
                                 onAccepted: backend.sendOrCancel()
                             }
@@ -607,34 +644,22 @@ ApplicationWindow {
                                 id: sendMetrics
                                 text: qsTr("Send")
                                 font.pixelSize: theme.textSize
+                                font.bold: true
                             }
                             TextMetrics {
                                 id: cancelMetrics
                                 text: qsTr("Cancel")
                                 font.pixelSize: theme.textSize
+                                font.bold: true
                             }
-                            Button {
+                            Btn {
                                 id: sendButton
                                 objectName: "sendButton"
                                 text: backend.busy ? qsTr("Cancel") : qsTr("Send")
-                                highlighted: !backend.busy
-                                font.pixelSize: theme.textSize
-                                Material.roundedScale: theme.radius
-                                Layout.preferredWidth: Math.max(sendMetrics.width, cancelMetrics.width) + 48
+                                primary: !backend.busy
+                                font.bold: true
+                                Layout.preferredWidth: Math.ceil(Math.max(sendMetrics.width, cancelMetrics.width)) + 44
                                 onClicked: backend.sendOrCancel()
-                                contentItem: Label {
-                                    text: sendButton.text
-                                    font: sendButton.font
-                                    color: sendButton.highlighted ? theme.accentForeground : theme.foreground
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
-                            }
-                            BusyIndicator {
-                                running: backend.busy
-                                visible: backend.busy
-                                Layout.preferredWidth: 28
-                                Layout.preferredHeight: 28
                             }
                         }
 
@@ -646,317 +671,272 @@ ApplicationWindow {
                             wrapMode: Text.Wrap
                             text: win.errorText
                             color: theme.colors.red
-                            font.pixelSize: theme.textSize
                         }
 
-                        Flickable {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: tabRow.implicitHeight
-                            contentWidth: tabRow.implicitWidth
-                            contentHeight: tabRow.implicitHeight
-                            flickableDirection: Flickable.HorizontalFlick
-                            clip: true
-                            Row {
-                                id: tabRow
-                                spacing: 4
-                                Repeater {
-                                    model: win.editorTabs
-                                    delegate: Button {
-                                        id: editorTabButton
-                                        required property int index
-                                        required property string modelData
-                                        text: modelData
-                                        flat: true
-                                        font.pixelSize: theme.textSize
-                                        font.bold: win.editorTab === index
-                                        Material.roundedScale: theme.radius
-                                        onClicked: win.editorTab = index
-                                        contentItem: Label {
-                                            text: editorTabButton.text
-                                            font: editorTabButton.font
-                                            color: win.editorTab === index ? theme.accent : theme.colors.muted
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // The editor and the response share the leftover height. A list
-                        // stays as tall as its rows; drag the handle to give the body more.
+                        // The editor and the response share the height that is left.
+                        // Drag the line between them to give either one more.
                         SplitView {
                             id: editorSplit
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             orientation: Qt.Vertical
-                            onResizingChanged: if (resizing) win.editorSizedByUser = true
-                            handle: Rectangle {
+                            handle: Item {
                                 id: splitHandle
                                 implicitWidth: editorSplit.width
-                                implicitHeight: 12
-                                color: "transparent"
-                                // A line you can see, and a grip so it reads as a handle
-                                // rather than the response border.
+                                implicitHeight: 13
+                                readonly property bool lit: SplitHandle.hovered || SplitHandle.pressed
                                 Rectangle {
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
-                                    height: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed ? 3 : 2
-                                    color: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed
-                                           ? theme.accent : theme.colors.muted
+                                    height: 1
+                                    color: splitHandle.lit ? theme.accent : win.line
                                 }
                                 Rectangle {
                                     anchors.centerIn: parent
                                     width: 36
-                                    height: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed ? 6 : 4
-                                    radius: Math.min(2, theme.radius)
-                                    color: splitHandle.SplitHandle.hovered || splitHandle.SplitHandle.pressed
-                                           ? theme.accent : theme.foreground
+                                    height: 3
+                                    radius: 1.5
+                                    color: splitHandle.lit ? theme.accent : Qt.alpha(theme.foreground, 0.35)
+                                }
+                            }
+
+                        ColumnLayout {
+                            SplitView.fillWidth: true
+                            SplitView.minimumHeight: win.rowHeight * 3
+                            SplitView.preferredHeight: Math.round(editorSplit.height * 0.42)
+                            spacing: 8
+
+                            Flickable {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: tabRow.implicitHeight
+                                contentWidth: tabRow.implicitWidth
+                                contentHeight: tabRow.implicitHeight
+                                flickableDirection: Flickable.HorizontalFlick
+                                boundsBehavior: Flickable.StopAtBounds
+                                clip: true
+                                Row {
+                                    id: tabRow
+                                    Repeater {
+                                        model: win.editorTabs
+                                        delegate: TabChip {
+                                            required property int index
+                                            required property string modelData
+                                            text: modelData
+                                            active: win.editorTab === index
+                                            onClicked: win.editorTab = index
+                                        }
+                                    }
                                 }
                             }
 
                         StackLayout {
                             id: editorPane
                             clip: true
-                            SplitView.fillWidth: true
-                            SplitView.minimumHeight: win.editorTab === 5 && backend.checks.length > 0 ? 200 : 72
-                            SplitView.preferredHeight: 120
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.bottomMargin: 4
                             currentIndex: win.editorTab
 
-                            Item {
-                                PairEditor {
-                                    id: paramsEditor
-                                    anchors.fill: parent
-                                    pairModel: backend.params
-                                    keyPlaceholder: qsTr("Name")
-                                    valuePlaceholder: qsTr("Value")
-                                }
+                            PairEditor {
+                                id: paramsEditor
+                                pairModel: backend.params
                             }
-                            Item {
-                                PairEditor {
-                                    id: headersEditor
-                                    anchors.fill: parent
-                                    pairModel: backend.headers
-                                }
+                            PairEditor {
+                                id: headersEditor
+                                pairModel: backend.headers
                             }
-                            Item {
-                                ColumnLayout {
-                                    anchors.fill: parent
+                            ColumnLayout {
+                                spacing: 8
+                                RowLayout {
+                                    Layout.fillWidth: true
                                     spacing: 8
-                                    ComboBox {
+                                    Pick {
                                         id: bodyModeBox
                                         model: win.bodyModeLabels
-                                        Layout.preferredWidth: 220
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
+                                        Layout.preferredWidth: 150
                                         onActivated: if (!win.applying) backend.setBodyMode(win.bodyModes[currentIndex])
                                     }
-                                    RowLayout {
+                                    FormLabel {
                                         visible: backend.bodyMode === "raw"
-                                        Layout.fillWidth: true
-                                        Label {
-                                            text: qsTr("Content type")
-                                            font.pixelSize: theme.textSize
-                                            color: theme.colors.muted
-                                        }
-                                        ComboBox {
-                                            id: contentBox
-                                            objectName: "contentBox"
-                                            model: win.contentLabels
-                                            Layout.fillWidth: true
-                                            font.pixelSize: theme.textSize
-                                            Material.roundedScale: theme.radius
-                                            onActivated: if (!win.applying) backend.setContentType(win.contentTypes[currentIndex])
-                                        }
+                                        text: qsTr("Content type")
+                                        Layout.leftMargin: 8
                                     }
-                                    TextArea {
-                                        id: bodyField
-                                        objectName: "bodyField"
-                                        visible: backend.bodyMode === "raw" || backend.bodyMode === "graphql"
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        placeholderText: backend.bodyMode === "graphql" ? qsTr("Query") : qsTr("Body")
-                                        wrapMode: TextEdit.Wrap
-                                        font.family: "monospace"
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
-                                        onTextEdited: if (!win.applying) backend.setBody(text)
+                                    Pick {
+                                        id: contentBox
+                                        objectName: "contentBox"
+                                        visible: backend.bodyMode === "raw"
+                                        model: win.contentLabels
+                                        Layout.preferredWidth: 150
+                                        onActivated: if (!win.applying) backend.setContentType(win.contentTypes[currentIndex])
                                     }
-                                    TextField {
-                                        id: graphqlField
-                                        visible: backend.bodyMode === "graphql"
-                                        Layout.fillWidth: true
-                                        placeholderText: qsTr("Variables JSON")
-                                        font.family: "monospace"
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
-                                        onTextEdited: if (!win.applying) backend.setGraphqlVariables(text)
-                                    }
-                                    PairEditor {
-                                        visible: backend.bodyMode === "form" || backend.bodyMode === "multipart"
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        pairModel: backend.formFields
-                                    }
+                                    Item { Layout.fillWidth: true }
+                                }
+                                Area {
+                                    id: bodyField
+                                    objectName: "bodyField"
+                                    visible: backend.bodyMode === "raw" || backend.bodyMode === "graphql"
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    placeholderText: backend.bodyMode === "graphql" ? qsTr("Query") : qsTr("Body")
+                                    onTextEdited: if (!win.applying) backend.setBody(text)
+                                }
+                                Field {
+                                    id: graphqlField
+                                    visible: backend.bodyMode === "graphql"
+                                    Layout.fillWidth: true
+                                    placeholderText: qsTr("Variables JSON")
+                                    font.family: "monospace"
+                                    onTextEdited: if (!win.applying) backend.setGraphqlVariables(text)
+                                }
+                                PairEditor {
+                                    visible: backend.bodyMode === "form" || backend.bodyMode === "multipart"
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    pairModel: backend.formFields
                                 }
                             }
-                            Item {
-                                ColumnLayout {
-                                    id: authColumn
-                                    anchors.fill: parent
-                                    spacing: 8
-                                    ComboBox {
+                            Flickable {
+                                id: authFlick
+                                clip: true
+                                contentWidth: width
+                                contentHeight: authGrid.implicitHeight
+                                boundsBehavior: Flickable.StopAtBounds
+                                flickableDirection: Flickable.VerticalFlick
+                                T.ScrollBar.vertical: ThinBar {}
+
+                                GridLayout {
+                                    id: authGrid
+                                    width: Math.min(authFlick.width - 10, 640)
+                                    columns: 2
+                                    columnSpacing: 12
+                                    rowSpacing: 6
+
+                                    FormLabel { text: qsTr("Auth") }
+                                    Pick {
                                         id: authBox
                                         objectName: "authBox"
                                         model: win.authLabels
-                                        Layout.preferredWidth: 240
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
+                                        Layout.preferredWidth: 200
                                         onActivated: if (!win.applying) backend.setAuth(win.authValues[currentIndex])
                                     }
-                                    TextField {
+
+                                    FormLabel { visible: tokenField.visible; text: qsTr("Token") }
+                                    Field {
                                         id: tokenField
                                         objectName: "tokenField"
                                         visible: backend.auth === "bearer"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Token")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
                                         echoMode: TextInput.Password
                                         onTextEdited: if (!win.applying) backend.setToken(text)
                                     }
-                                    TextField {
+
+                                    FormLabel { visible: userField.visible; text: qsTr("Username") }
+                                    Field {
                                         id: userField
                                         visible: backend.auth === "basic"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Username")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
                                         onTextEdited: if (!win.applying) backend.setUsername(text)
                                     }
-                                    TextField {
+                                    FormLabel { visible: passField.visible; text: qsTr("Password") }
+                                    Field {
                                         id: passField
                                         visible: backend.auth === "basic"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Password")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
                                         echoMode: TextInput.Password
                                         onTextEdited: if (!win.applying) backend.setPassword(text)
                                     }
-                                    TextField {
+
+                                    FormLabel { visible: keyNameField.visible; text: qsTr("Key name") }
+                                    Field {
                                         id: keyNameField
                                         visible: backend.auth === "apikey"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Key name")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
                                         onTextEdited: if (!win.applying) backend.setApiKeyName(text)
                                     }
-                                    TextField {
+                                    FormLabel { visible: keyValueField.visible; text: qsTr("Key value") }
+                                    Field {
                                         id: keyValueField
                                         visible: backend.auth === "apikey"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Key value")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
                                         echoMode: TextInput.Password
                                         onTextEdited: if (!win.applying) backend.setApiKeyValue(text)
                                     }
-                                    ComboBox {
+                                    FormLabel { visible: keyInBox.visible; text: qsTr("Sent in") }
+                                    Pick {
                                         id: keyInBox
                                         visible: backend.auth === "apikey"
                                         model: [qsTr("Header"), qsTr("Query")]
-                                        Layout.preferredWidth: 180
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
+                                        Layout.preferredWidth: 200
                                         onActivated: if (!win.applying) backend.setApiKeyIn(currentIndex === 1 ? "query" : "header")
                                     }
-                                    TextField {
+
+                                    FormLabel { visible: tokenUrlField.visible; text: qsTr("Token URL") }
+                                    Field {
                                         id: tokenUrlField
                                         visible: backend.auth === "oauth"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Token URL")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
+                                        font.family: "monospace"
                                         onTextEdited: if (!win.applying) backend.setOauthTokenUrl(text)
                                     }
-                                    TextField {
+                                    FormLabel { visible: clientIdField.visible; text: qsTr("Client ID") }
+                                    Field {
                                         id: clientIdField
                                         visible: backend.auth === "oauth"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Client ID")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
                                         onTextEdited: if (!win.applying) backend.setOauthClientId(text)
                                     }
-                                    TextField {
+                                    FormLabel { visible: clientSecretField.visible; text: qsTr("Client secret") }
+                                    Field {
                                         id: clientSecretField
                                         visible: backend.auth === "oauth"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Client secret")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
                                         echoMode: TextInput.Password
                                         onTextEdited: if (!win.applying) backend.setOauthClientSecret(text)
                                     }
-                                    TextField {
+                                    FormLabel { visible: scopeField.visible; text: qsTr("Scope") }
+                                    Field {
                                         id: scopeField
                                         visible: backend.auth === "oauth"
                                         Layout.fillWidth: true
-                                        placeholderText: qsTr("Scope")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        selectByMouse: true
                                         onTextEdited: if (!win.applying) backend.setOauthScope(text)
                                     }
-                                    Button {
+                                    Item { visible: fetchButton.visible; implicitWidth: 1; implicitHeight: 1 }
+                                    Btn {
+                                        id: fetchButton
                                         visible: backend.auth === "oauth"
                                         text: qsTr("Fetch token")
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
                                         onClicked: backend.fetchOAuthToken()
                                     }
+
                                     Label {
-                                        visible: backend.auth === "bearer" || backend.auth === "basic" || backend.auth === "oauth"
+                                        visible: backend.auth !== "none"
+                                        Layout.columnSpan: 2
                                         Layout.fillWidth: true
+                                        Layout.topMargin: 4
                                         wrapMode: Text.Wrap
-                                        text: qsTr("Sent as an Authorization header, ahead of any Authorization header you added.")
-                                        color: theme.colors.muted
-                                        font.pixelSize: theme.textSize
-                                    }
-                                    Label {
-                                        visible: backend.auth === "apikey"
-                                        Layout.fillWidth: true
-                                        wrapMode: Text.Wrap
-                                        text: qsTr("Sent as a header or a query parameter, using the name you give.")
-                                        color: theme.colors.muted
-                                        font.pixelSize: theme.textSize
+                                        text: backend.auth === "apikey"
+                                              ? qsTr("Sent as a header or a query parameter, using the name you give.")
+                                              : qsTr("Sent as an Authorization header, ahead of any Authorization header you added.")
+                                        color: win.dim
                                     }
                                 }
                             }
-                            Item {
+                            RowLayout {
+                                spacing: 16
                                 ColumnLayout {
-                                    anchors.fill: parent
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    Layout.preferredWidth: 100
                                     spacing: 8
                                     Label {
                                         id: variablesNote
                                         Layout.fillWidth: true
+                                        Layout.minimumHeight: win.rowHeight
+                                        verticalAlignment: Text.AlignVCenter
                                         wrapMode: Text.Wrap
                                         text: qsTr("Shared by every request. Write {{name}} in the URL, headers, or body.")
-                                        color: theme.colors.muted
-                                        font.pixelSize: theme.textSize
+                                        color: win.dim
                                     }
                                     PairEditor {
                                         id: variablesEditor
@@ -965,256 +945,304 @@ ApplicationWindow {
                                         pairModel: backend.variables
                                     }
                                 }
-                            }
-                            Item {
+                                Rectangle {
+                                    Layout.fillHeight: true
+                                    Layout.preferredWidth: 1
+                                    color: win.line
+                                }
                                 ColumnLayout {
-                                    anchors.fill: parent
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    Layout.preferredWidth: 100
                                     spacing: 8
-                                    Label {
-                                        id: checksNote
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        wrapMode: Text.Wrap
-                                        text: qsTr("Checked after each send.")
-                                        color: theme.colors.muted
-                                        font.pixelSize: theme.textSize
+                                        spacing: 6
+                                        Field {
+                                            id: environmentNameField
+                                            objectName: "environmentNameField"
+                                            visible: backend.activeEnvironmentIndex > 0
+                                            Layout.fillWidth: true
+                                            placeholderText: qsTr("Environment name")
+                                            font.bold: true
+                                            onTextEdited: if (!win.applying) backend.activeEnvironmentName = text
+                                        }
+                                        Label {
+                                            visible: backend.activeEnvironmentIndex <= 0
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
+                                            text: qsTr("An environment overrides these on the next send.")
+                                            color: win.dim
+                                        }
+                                        Btn {
+                                            visible: backend.activeEnvironmentIndex > 0
+                                            quiet: true
+                                            text: qsTr("Remove")
+                                            onClicked: backend.removeActiveEnvironment()
+                                        }
+                                        Btn {
+                                            objectName: "addEnvironmentButton"
+                                            text: qsTr("New environment")
+                                            onClicked: backend.addEnvironment()
+                                        }
                                     }
-                                    Button {
-                                        id: checksAdd
-                                        text: qsTr("Add")
-                                        flat: true
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        onClicked: backend.addCheck()
-                                    }
-                                    Label {
-                                        id: checksEmpty
-                                        visible: backend.checks.length === 0
-                                        text: qsTr("No checks yet")
-                                        color: theme.colors.muted
-                                        font.pixelSize: theme.textSize
-                                    }
-                                    ListView {
-                                        id: checksList
-                                        visible: backend.checks.length > 0
+                                    PairEditor {
+                                        visible: backend.activeEnvironmentIndex > 0
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
-                                        clip: true
-                                        spacing: 4
-                                        model: backend.checks
-                                        delegate: RowLayout {
-                                            required property int index
-                                            required property string kind
-                                            required property string path
-                                            required property string expected
-                                            width: ListView.view.width
-                                            spacing: 6
-                                            ComboBox {
-                                                model: win.checkKindLabels
-                                                currentIndex: Math.max(0, win.checkKinds.indexOf(kind))
-                                                Layout.preferredWidth: 120
-                                                font.pixelSize: theme.textSize
-                                                Material.roundedScale: theme.radius
-                                                onActivated: backend.setCheck(index, win.checkKinds[currentIndex], pathField.text, expectedField.text)
-                                            }
-                                            TextField {
-                                                id: pathField
-                                                visible: kind !== "status"
-                                                Layout.fillWidth: true
-                                                placeholderText: qsTr("Path")
-                                                font.pixelSize: theme.textSize
-                                                Material.roundedScale: theme.radius
-                                                text: path
-                                                onTextEdited: backend.setCheck(index, kind, text, expectedField.text)
-                                            }
-                                            TextField {
-                                                id: expectedField
-                                                Layout.fillWidth: true
-                                                placeholderText: qsTr("Expected")
-                                                font.pixelSize: theme.textSize
-                                                Material.roundedScale: theme.radius
-                                                text: expected
-                                                onTextEdited: backend.setCheck(index, kind, pathField.text, text)
-                                            }
-                                            Button {
-                                                text: qsTr("Remove")
-                                                flat: true
-                                                font.pixelSize: theme.textSize
-                                                Material.roundedScale: theme.radius
-                                                onClicked: backend.removeCheck(index)
-                                            }
+                                        pairModel: backend.environmentVariables
+                                    }
+                                    Item {
+                                        visible: backend.activeEnvironmentIndex <= 0
+                                        Layout.fillHeight: true
+                                    }
+                                }
+                            }
+                            ColumnLayout {
+                                spacing: 8
+                                Label {
+                                    id: checksNote
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("Checked after each send.")
+                                    color: win.dim
+                                }
+                                ListView {
+                                    id: checksList
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    clip: true
+                                    spacing: 6
+                                    model: backend.checks
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    T.ScrollBar.vertical: ThinBar {}
+                                    delegate: RowLayout {
+                                        id: checkRow
+                                        required property int index
+                                        required property var modelData
+                                        readonly property string kind: modelData.kind
+                                        width: ListView.view.width - 10
+                                        spacing: 6
+                                        Pick {
+                                            model: win.checkKindLabels
+                                            currentIndex: Math.max(0, win.checkKinds.indexOf(checkRow.kind))
+                                            Layout.preferredWidth: 120
+                                            onActivated: backend.setCheck(checkRow.index, win.checkKinds[currentIndex], pathField.text, expectedField.text)
+                                        }
+                                        Field {
+                                            id: pathField
+                                            visible: checkRow.kind !== "status"
+                                            Layout.fillWidth: true
+                                            Layout.preferredWidth: 100
+                                            placeholderText: checkRow.kind === "header" ? qsTr("Name") : qsTr("Path")
+                                            font.family: "monospace"
+                                            Component.onCompleted: text = checkRow.modelData.path
+                                            onTextEdited: backend.setCheck(checkRow.index, checkRow.kind, text, expectedField.text)
+                                        }
+                                        Field {
+                                            id: expectedField
+                                            Layout.fillWidth: true
+                                            Layout.preferredWidth: 100
+                                            placeholderText: qsTr("Expected")
+                                            font.family: "monospace"
+                                            Component.onCompleted: text = checkRow.modelData.expected
+                                            onTextEdited: backend.setCheck(checkRow.index, checkRow.kind, pathField.text, text)
+                                        }
+                                        Btn {
+                                            quiet: true
+                                            text: "×"
+                                            font.pixelSize: theme.textSize + 4
+                                            leftPadding: 0
+                                            rightPadding: 0
+                                            tint: win.dim
+                                            Accessible.name: qsTr("Remove")
+                                            onClicked: backend.removeCheck(checkRow.index)
+                                        }
+                                    }
+                                    footer: Item {
+                                        width: ListView.view.width
+                                        height: checksAdd.implicitHeight + (checksList.count > 0 ? checksList.spacing : 0)
+                                        Btn {
+                                            id: checksAdd
+                                            anchors.bottom: parent.bottom
+                                            quiet: checksList.count > 0
+                                            text: qsTr("Add")
+                                            onClicked: backend.addCheck()
                                         }
                                     }
                                 }
                             }
                         }
+                        }
 
-                        Rectangle {
+                        ColumnLayout {
                             SplitView.fillWidth: true
                             SplitView.fillHeight: true
-                            SplitView.minimumHeight: 140
-                            radius: Math.min(4, theme.radius)
-                            color: "transparent"
-                            border.color: theme.colors.selection
-                            border.width: 1
+                            SplitView.minimumHeight: win.rowHeight * 4
+                            spacing: 6
 
-                            ColumnLayout {
-                                anchors.fill: parent
-                                anchors.margins: 12
-                                spacing: 6
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Label {
-                                        objectName: "responseStatus"
-                                        visible: backend.hasResponse
-                                        text: backend.status
-                                        color: win.statusColor(backend.status, theme.colors)
-                                        font.bold: true
-                                        font.pixelSize: Math.round(theme.textSize * 1.6)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 2
+                                spacing: 8
+                                Rectangle {
+                                    visible: backend.hasResponse
+                                    implicitWidth: statusRow.implicitWidth + 16
+                                    implicitHeight: win.rowHeight - 6
+                                    radius: Math.min(6, theme.radius)
+                                    color: Qt.alpha(win.statusColor(backend.status, theme.colors), 0.16)
+                                    Row {
+                                        id: statusRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
+                                        Label {
+                                            objectName: "responseStatus"
+                                            text: backend.status
+                                            color: win.statusColor(backend.status, theme.colors)
+                                            font.bold: true
+                                        }
+                                        Label {
+                                            visible: backend.statusText !== ""
+                                            text: backend.statusText
+                                            color: win.statusColor(backend.status, theme.colors)
+                                        }
                                     }
-                                    Label {
-                                        visible: backend.hasResponse && backend.statusText !== ""
-                                        text: backend.statusText
-                                        color: theme.colors.muted
-                                        font.pixelSize: theme.textSize
-                                    }
-                                    Label {
-                                        visible: backend.checksPassed + backend.checksFailed > 0
-                                        text: backend.checksFailed === 0
-                                              ? qsTr("%1 checks passed").arg(backend.checksPassed)
-                                              : qsTr("Check failed: %1").arg(backend.checkDetail)
-                                        color: backend.checksFailed === 0 ? theme.colors.green : theme.colors.red
-                                        font.pixelSize: theme.textSize
-                                        Layout.fillWidth: true
-                                        elide: Text.ElideRight
-                                    }
-                                    Label {
-                                        visible: backend.hasResponse
-                                        text: qsTr("%1 ms").arg(backend.elapsedMs.toLocaleString(Qt.locale(translator.language), "f", 0))
-                                        font.pixelSize: theme.textSize
-                                    }
-                                    Label {
-                                        visible: backend.hasResponse
-                                        text: win.formatSize(backend.sizeBytes, translator.language)
-                                        color: theme.colors.muted
-                                        font.pixelSize: theme.textSize
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                    Button {
-                                        visible: backend.json && win.responseTab === 0
-                                        text: backend.showPretty ? qsTr("Raw") : qsTr("Pretty")
-                                        flat: true
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        onClicked: backend.showPretty = !backend.showPretty
-                                    }
-                                    Button {
-                                        objectName: "copyButton"
-                                        text: backend.copied ? qsTr("Copied") : qsTr("Copy")
-                                        enabled: win.responseText !== ""
-                                        flat: true
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
-                                        onClicked: win.copyResponse()
-                                    }
-                                }
-
-                                Label {
-                                    visible: backend.hopsText !== ""
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    text: backend.hopsText
-                                    color: theme.colors.muted
-                                    font.family: "monospace"
-                                    font.pixelSize: Math.max(11, theme.textSize - 1)
                                 }
                                 Label {
-                                    visible: backend.hasResponse && backend.finalUrl !== ""
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideMiddle
-                                    text: backend.finalUrl
-                                    color: theme.colors.muted
-                                    font.family: "monospace"
-                                    font.pixelSize: Math.max(11, theme.textSize - 1)
+                                    visible: backend.hasResponse
+                                    text: qsTr("%1 ms").arg(backend.elapsedMs.toLocaleString(Qt.locale(translator.language), "f", 0))
+                                    color: win.dim
                                 }
-
+                                Label {
+                                    visible: backend.hasResponse
+                                    text: win.formatSize(backend.sizeBytes, translator.language)
+                                    color: win.dim
+                                }
+                                Label {
+                                    visible: !backend.hasResponse
+                                    text: qsTr("Response")
+                                    font.bold: true
+                                    leftPadding: 2
+                                }
+                                Label {
+                                    visible: backend.checksPassed + backend.checksFailed > 0
+                                    text: backend.checksFailed === 0
+                                          ? qsTr("%1 checks passed").arg(backend.checksPassed)
+                                          : qsTr("Check failed: %1").arg(backend.checkDetail)
+                                    color: backend.checksFailed === 0 ? theme.colors.green : theme.colors.red
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                }
+                                Item { Layout.fillWidth: true }
                                 Row {
                                     visible: backend.hasResponse && !backend.binary
-                                    spacing: 4
-                                    Button {
-                                        id: responseBodyTab
+                                    TabChip {
                                         text: qsTr("Body")
-                                        flat: true
-                                        font.bold: win.responseTab === 0
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
+                                        active: win.responseTab === 0
                                         onClicked: win.responseTab = 0
-                                        contentItem: Label {
-                                            text: responseBodyTab.text
-                                            font: responseBodyTab.font
-                                            color: win.responseTab === 0 ? theme.accent : theme.colors.muted
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                        }
                                     }
-                                    Button {
-                                        id: responseHeadersTab
+                                    TabChip {
                                         text: qsTr("Headers")
-                                        flat: true
-                                        font.bold: win.responseTab === 1
-                                        font.pixelSize: theme.textSize
-                                        Material.roundedScale: theme.radius
+                                        active: win.responseTab === 1
                                         onClicked: win.responseTab = 1
-                                        contentItem: Label {
-                                            text: responseHeadersTab.text
-                                            font: responseHeadersTab.font
-                                            color: win.responseTab === 1 ? theme.accent : theme.colors.muted
-                                            horizontalAlignment: Text.AlignHCenter
-                                            verticalAlignment: Text.AlignVCenter
-                                        }
                                     }
                                 }
+                                Btn {
+                                    visible: backend.json && win.responseTab === 0
+                                    quiet: true
+                                    text: backend.showPretty ? qsTr("Raw") : qsTr("Pretty")
+                                    onClicked: backend.showPretty = !backend.showPretty
+                                }
+                                Btn {
+                                    objectName: "copyButton"
+                                    visible: backend.hasResponse
+                                    text: backend.copied ? qsTr("Copied") : qsTr("Copy")
+                                    enabled: win.responseText !== ""
+                                    onClicked: win.copyResponse()
+                                }
+                            }
 
-                                Label {
-                                    visible: backend.binary
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    text: qsTr("Binary response (%1)").arg(win.formatSize(backend.sizeBytes, translator.language))
-                                    font.pixelSize: theme.textSize
-                                }
-                                Label {
-                                    objectName: "responseEmpty"
-                                    visible: !backend.hasResponse && !backend.busy
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    text: qsTr("Send a request to see the response")
-                                    color: theme.colors.muted
-                                    font.pixelSize: theme.textSize
-                                }
-                                Label {
-                                    visible: backend.hasResponse && !backend.binary && win.responseText === ""
-                                    Layout.fillWidth: true
-                                    text: qsTr("Empty response")
-                                    color: theme.colors.muted
-                                    font.pixelSize: theme.textSize
+                            Label {
+                                visible: backend.hopsText !== ""
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: backend.hopsText
+                                color: win.dim
+                                font.family: "monospace"
+                                font.pixelSize: Math.max(11, theme.textSize - 1)
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                radius: Math.min(6, theme.radius)
+                                color: Qt.alpha(theme.foreground, 0.03)
+                                border.width: 1
+                                border.color: win.line
+
+                                ColumnLayout {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 48
+                                    spacing: 6
+                                    visible: !responseFlick.visible
+                                    BusyIndicator {
+                                        visible: backend.busy
+                                        running: backend.busy
+                                        Layout.alignment: Qt.AlignHCenter
+                                        Layout.preferredWidth: 32
+                                        Layout.preferredHeight: 32
+                                    }
+                                    Label {
+                                        visible: backend.binary && !backend.busy
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.Wrap
+                                        text: qsTr("Binary response (%1)").arg(win.formatSize(backend.sizeBytes, translator.language))
+                                    }
+                                    Label {
+                                        objectName: "responseEmpty"
+                                        visible: !backend.hasResponse && !backend.busy
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.Wrap
+                                        text: qsTr("Send a request to see the response")
+                                        color: win.dim
+                                    }
+                                    Label {
+                                        visible: !backend.hasResponse && !backend.busy
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: "Ctrl+Enter"
+                                        color: Qt.alpha(theme.foreground, 0.4)
+                                        font.family: "monospace"
+                                    }
+                                    Label {
+                                        visible: backend.hasResponse && !backend.binary && win.responseText === "" && !backend.busy
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: qsTr("Empty response")
+                                        color: win.dim
+                                    }
                                 }
 
                                 Flickable {
                                     id: responseFlick
                                     visible: backend.hasResponse && !backend.binary && win.responseText !== ""
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
+                                    anchors.fill: parent
+                                    anchors.margins: 1
                                     clip: true
                                     contentWidth: Math.max(width, responseBody.implicitWidth)
                                     contentHeight: responseBody.implicitHeight
+                                    boundsBehavior: Flickable.StopAtBounds
                                     flickableDirection: Flickable.HorizontalAndVerticalFlick
-                                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                                    ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+                                    T.ScrollBar.vertical: ThinBar {}
+                                    T.ScrollBar.horizontal: ThinBar {}
 
                                     TextEdit {
                                         id: responseBody
                                         objectName: "responseBody"
                                         width: Math.max(responseFlick.width, implicitWidth)
+                                        padding: 12
                                         text: win.responseText
                                         readOnly: true
                                         selectByMouse: true
@@ -1233,32 +1261,19 @@ ApplicationWindow {
                     }
                 }
             }
+
+                Label {
+                    id: saveBanner
+                    objectName: "saveBanner"
+                    visible: backend.saveFailed
+                    Layout.fillWidth: true
+                    padding: 10
+                    wrapMode: Text.Wrap
+                    text: qsTr("Requests could not be saved: %1").arg(backend.saveError)
+                    color: theme.colors.red
+                    background: Rectangle { color: Qt.alpha(theme.colors.red, 0.12) }
+                }
             }
-
-        }
-
-        Label {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: backend.saveFailed ? saveBanner.top : parent.bottom
-            anchors.margins: 12
-            visible: backend.mockRunning
-            wrapMode: Text.Wrap
-            text: qsTr("Mocking at %1").arg(backend.mockUrl)
-            color: theme.colors.green
-            font.pixelSize: theme.textSize
-        }
-        Label {
-            id: saveBanner
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.margins: 12
-            visible: backend.saveFailed
-            wrapMode: Text.Wrap
-            text: qsTr("Requests could not be saved: %1").arg(backend.saveError)
-            color: theme.colors.red
-            font.pixelSize: theme.textSize
         }
     }
 
@@ -1277,11 +1292,14 @@ ApplicationWindow {
         padding: 24
         width: Math.min(560, win.width - 64)
         height: Math.min(helpColumn.implicitHeight + topPadding + bottomPadding, win.height - 48)
-        Material.roundedScale: theme.radius
         background: Rectangle {
             color: theme.background
-            border.color: theme.colors.selection
+            border.width: 1
+            border.color: Qt.alpha(theme.foreground, 0.2)
             radius: theme.radius
+        }
+        Overlay.modal: Rectangle {
+            color: Qt.rgba(0, 0, 0, theme.light ? 0.3 : 0.55)
         }
 
         contentItem: Flickable {
@@ -1291,21 +1309,12 @@ ApplicationWindow {
             contentHeight: helpColumn.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
-            ScrollBar.vertical: ScrollBar {
-                id: helpBar
-                policy: helpBar.size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                contentItem: Rectangle {
-                    implicitWidth: 6
-                    radius: 3
-                    color: theme.foreground
-                    opacity: helpBar.active ? 0.9 : 0.45
-                }
-            }
+            T.ScrollBar.vertical: ThinBar {}
 
             ColumnLayout {
                 id: helpColumn
                 width: Math.max(0, helpFlick.width - 12)
-                spacing: 6
+                spacing: 7
                 LayoutMirroring.enabled: win.rightToLeft
                 LayoutMirroring.childrenInherit: true
 
@@ -1313,6 +1322,7 @@ ApplicationWindow {
                     text: qsTr("Shortcuts")
                     font.bold: true
                     font.pixelSize: theme.textSize + 2
+                    Layout.bottomMargin: 6
                 }
                 Repeater {
                     model: win.shortcuts
@@ -1321,18 +1331,16 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         spacing: 16
                         Label {
-                            Layout.preferredWidth: 210
+                            Layout.preferredWidth: 190
                             text: modelData.keys
                             color: theme.accent
-                            font.bold: true
-                            font.pixelSize: theme.textSize
+                            font.family: "monospace"
                             elide: Text.ElideRight
                         }
                         Label {
                             Layout.fillWidth: true
                             text: modelData.action
                             wrapMode: Text.Wrap
-                            font.pixelSize: theme.textSize
                         }
                     }
                 }
@@ -1344,24 +1352,32 @@ ApplicationWindow {
         id: item
         property string keys: ""
         font.pixelSize: theme.textSize
-        leftPadding: 16
-        rightPadding: 16
+        leftPadding: 14
+        rightPadding: 14
+        implicitHeight: win.rowHeight
         contentItem: RowLayout {
             LayoutMirroring.enabled: win.rightToLeft
-            spacing: 16
+            spacing: 24
             Label {
                 text: item.text
                 font: item.font
-                color: item.enabled ? theme.foreground : theme.colors.muted
+                color: theme.foreground
+                opacity: item.enabled ? 1 : 0.4
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
             Label {
                 text: item.keys
-                font: item.font
-                color: theme.colors.muted
+                font.pixelSize: Math.max(11, theme.textSize - 1)
+                font.family: "monospace"
+                color: win.dim
                 visible: item.keys.length > 0
             }
+        }
+        background: Rectangle {
+            implicitWidth: 300
+            radius: Math.min(4, theme.radius)
+            color: item.highlighted ? Qt.alpha(theme.foreground, 0.10) : "transparent"
         }
     }
 
@@ -1369,12 +1385,15 @@ ApplicationWindow {
         id: appMenu
         objectName: "appMenu"
         font.pixelSize: theme.textSize
+        padding: 4
         Material.roundedScale: theme.radius
+        Material.elevation: 6
         background: Rectangle {
-            implicitWidth: 440
+            implicitWidth: 300
             color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
+            border.width: 1
+            border.color: Qt.alpha(theme.foreground, 0.2)
+            radius: Math.min(8, theme.radius)
         }
 
         ShortcutMenuItem {
@@ -1385,24 +1404,30 @@ ApplicationWindow {
         ShortcutMenuItem {
             text: qsTr("Import Postman")
             keys: "Ctrl+Shift+O"
-            onTriggered: postmanImportDialog.open()
+            onTriggered: backend.chooseFile("import-postman")
         }
         MenuSeparator {}
         ShortcutMenuItem {
             text: qsTr("Export Postman")
             keys: "Ctrl+Shift+P"
-            onTriggered: postmanExportDialog.open()
+            onTriggered: backend.chooseFile("export-postman")
         }
         ShortcutMenuItem {
             text: qsTr("Export Markdown")
             keys: "Ctrl+Shift+K"
-            onTriggered: docsExportDialog.open()
+            onTriggered: backend.chooseFile("export-docs")
         }
         ShortcutMenuItem {
             text: qsTr("Copy request as")
             keys: "Ctrl+Shift+E"
             enabled: backend.currentIndex >= 0
             onTriggered: exportDialog.open()
+        }
+        ShortcutMenuItem {
+            text: qsTr("Duplicate request")
+            keys: "Ctrl+D"
+            enabled: backend.currentIndex >= 0
+            onTriggered: backend.duplicateRequest()
         }
         MenuSeparator {}
         ShortcutMenuItem {
@@ -1429,72 +1454,65 @@ ApplicationWindow {
         }
     }
 
-    Dialog {
+    // The buttons along the bottom of a sheet: the one that loses nothing
+    // first, the one that acts on the accent.
+    component SheetButtons: RowLayout {
+        id: buttons
+        property string rejectText: qsTr("Cancel")
+        property string acceptText: ""
+        property alias rejectButton: rejectButton
+        signal accepted()
+        signal rejected()
+        Layout.fillWidth: true
+        Layout.topMargin: 4
+        spacing: 8
+        Item { Layout.fillWidth: true }
+        Btn {
+            id: rejectButton
+            text: buttons.rejectText
+            onClicked: buttons.rejected()
+            Keys.onReturnPressed: buttons.rejected()
+            Keys.onEnterPressed: buttons.rejected()
+        }
+        Btn {
+            visible: buttons.acceptText !== ""
+            primary: true
+            text: buttons.acceptText
+            onClicked: buttons.accepted()
+        }
+    }
+
+    Sheet {
         id: deleteDialog
         objectName: "deleteDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
         title: qsTr("Delete request")
-        padding: 24
-        standardButtons: Dialog.NoButton
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        onOpened: cancelDelete.forceActiveFocus()
+        onOpened: cancelDelete.rejectButton.forceActiveFocus()
         onAccepted: backend.deleteRequest()
 
         ColumnLayout {
-            implicitWidth: 400
             spacing: 16
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-
             Label {
                 Layout.fillWidth: true
+                Layout.preferredWidth: 400
                 wrapMode: Text.Wrap
                 text: qsTr("Delete %1? This cannot be undone.").arg(backend.name.length ? backend.name : qsTr("Untitled"))
-                font.pixelSize: theme.textSize
             }
-            DialogButtonBox {
-                Layout.fillWidth: true
-                LayoutMirroring.enabled: win.rightToLeft
-                Button {
-                    id: cancelDelete
-                    text: qsTr("Cancel")
-                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
-                Button {
-                    text: qsTr("Delete")
-                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
+            SheetButtons {
+                id: cancelDelete
+                acceptText: qsTr("Delete")
+                onAccepted: deleteDialog.accept()
+                onRejected: deleteDialog.reject()
             }
         }
     }
 
-    Dialog {
+    Sheet {
         id: quitDialog
         objectName: "quitDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
         title: qsTr("Couldn't save")
-        padding: 24
-        standardButtons: Dialog.NoButton
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        onOpened: stayButton.forceActiveFocus()
+        onOpened: stayButtons.rejectButton.forceActiveFocus()
         onAccepted: {
             win.forceQuit = true
             backend.cancel()
@@ -1502,256 +1520,151 @@ ApplicationWindow {
         }
 
         ColumnLayout {
-            implicitWidth: 420
             spacing: 16
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-
             Label {
                 Layout.fillWidth: true
+                Layout.preferredWidth: 420
                 wrapMode: Text.Wrap
                 text: qsTr("Requests could not be saved: %1").arg(backend.saveError)
-                font.pixelSize: theme.textSize
             }
-            DialogButtonBox {
-                Layout.fillWidth: true
-                LayoutMirroring.enabled: win.rightToLeft
-                Button {
-                    id: stayButton
-                    text: qsTr("Stay")
-                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
-                Button {
-                    text: qsTr("Quit anyway")
-                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
+            SheetButtons {
+                id: stayButtons
+                rejectText: qsTr("Stay")
+                acceptText: qsTr("Quit anyway")
+                onAccepted: quitDialog.accept()
+                onRejected: quitDialog.reject()
             }
         }
     }
 
-    Dialog {
+    Sheet {
         id: importDialog
         objectName: "importDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
         title: qsTr("Import cURL")
-        padding: 24
-        standardButtons: Dialog.NoButton
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
         onOpened: importField.forceActiveFocus()
         onAccepted: if (backend.importCurlCommand(importField.text)) importField.text = ""
 
         ColumnLayout {
-            implicitWidth: 480
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-            TextArea {
+            Area {
                 id: importField
-                implicitWidth: 440
-                implicitHeight: 120
-                placeholderText: qsTr("cURL command")
-                wrapMode: TextEdit.Wrap
-                font.family: "monospace"
-                font.pixelSize: theme.textSize
-                Material.roundedScale: theme.radius
-                selectByMouse: true
-            }
-            DialogButtonBox {
                 Layout.fillWidth: true
-                LayoutMirroring.enabled: win.rightToLeft
-                Button {
-                    text: qsTr("Cancel")
-                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
-                Button {
-                    text: qsTr("Import")
-                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
+                Layout.preferredWidth: 520
+                implicitHeight: 160
+                placeholderText: qsTr("cURL command")
+            }
+            SheetButtons {
+                acceptText: qsTr("Import")
+                onAccepted: importDialog.accept()
+                onRejected: importDialog.reject()
             }
         }
     }
 
-    Dialog {
+    Sheet {
         id: exportDialog
         objectName: "exportDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
         title: qsTr("Copy request as")
-        padding: 24
-        standardButtons: Dialog.NoButton
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
 
         ColumnLayout {
-            implicitWidth: 360
             spacing: 8
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-            Button {
-                text: qsTr("cURL")
-                Layout.fillWidth: true
-                font.pixelSize: theme.textSize
-                Material.roundedScale: theme.radius
-                onClicked: { backend.copyRequestAs("curl"); exportDialog.close() }
-            }
-            Button {
-                text: qsTr("Python")
-                Layout.fillWidth: true
-                font.pixelSize: theme.textSize
-                Material.roundedScale: theme.radius
-                onClicked: { backend.copyRequestAs("python"); exportDialog.close() }
-            }
-            Button {
-                text: qsTr("JavaScript")
-                Layout.fillWidth: true
-                font.pixelSize: theme.textSize
-                Material.roundedScale: theme.radius
-                onClicked: { backend.copyRequestAs("javascript"); exportDialog.close() }
+            Repeater {
+                model: [
+                    { kind: "curl", label: qsTr("cURL") },
+                    { kind: "python", label: qsTr("Python") },
+                    { kind: "javascript", label: qsTr("JavaScript") }
+                ]
+                delegate: Btn {
+                    required property var modelData
+                    text: modelData.label
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 300
+                    onClicked: {
+                        backend.copyRequestAs(modelData.kind)
+                        exportDialog.close()
+                    }
+                }
             }
         }
     }
 
-    Dialog {
+    Sheet {
         id: runDialog
         objectName: "runDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
         title: qsTr("Run")
-        padding: 24
-        standardButtons: Dialog.NoButton
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
         onRejected: backend.stopRun()
 
         ColumnLayout {
-            implicitWidth: 460
-            implicitHeight: 280
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
             Label {
                 Layout.fillWidth: true
+                Layout.preferredWidth: 480
                 text: backend.running
                       ? qsTr("Sending…")
                       : qsTr("%1 passed, %2 failed").arg(backend.runPassed).arg(backend.runFailed)
-                font.pixelSize: theme.textSize
+                color: backend.running ? win.dim : backend.runFailed > 0 ? theme.colors.red : theme.colors.green
                 wrapMode: Text.Wrap
             }
             ListView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.preferredHeight: 240
                 clip: true
-                spacing: 4
+                spacing: 2
                 model: backend.runRows
+                boundsBehavior: Flickable.StopAtBounds
+                T.ScrollBar.vertical: ThinBar {}
                 delegate: RowLayout {
                     required property var modelData
-                    width: ListView.view.width
+                    width: ListView.view.width - 10
+                    height: win.rowHeight - 6
                     spacing: 8
+                    Rectangle {
+                        implicitWidth: 8
+                        implicitHeight: 8
+                        radius: 4
+                        color: modelData.passed ? theme.colors.green : theme.colors.red
+                    }
                     Label {
                         text: modelData.method
                         font.bold: true
-                        font.pixelSize: theme.textSize
-                        color: modelData.passed ? theme.colors.green : theme.colors.red
-                        Layout.preferredWidth: 64
+                        font.pixelSize: Math.max(10, theme.textSize - 2)
+                        color: win.methodColor(modelData.method, theme.colors)
+                        Layout.preferredWidth: 56
                     }
                     Label {
                         text: modelData.name.length ? modelData.name : qsTr("Untitled")
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        font.pixelSize: theme.textSize
                     }
                     Label {
                         text: modelData.passed ? qsTr("OK") : modelData.summary
-                        color: theme.colors.muted
-                        font.pixelSize: theme.textSize
-                        Layout.preferredWidth: 160
+                        color: modelData.passed ? win.dim : theme.colors.red
+                        Layout.maximumWidth: 220
                         elide: Text.ElideRight
                     }
                 }
             }
-            DialogButtonBox {
-                Layout.fillWidth: true
-                LayoutMirroring.enabled: win.rightToLeft
-                Button {
-                    text: qsTr("Close")
-                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
+            SheetButtons {
+                rejectText: qsTr("Close")
+                onRejected: runDialog.reject()
             }
         }
     }
 
-    PostmanDialog {
-        id: postmanImportDialog
-        objectName: "postmanImportDialog"
-        title: qsTr("Import Postman")
-        placeholder: qsTr("File path")
-        acceptText: qsTr("Import")
-        note: qsTr("Replaces the saved requests and variables.")
-        onAccepted: backend.importPostmanFile(path)
-    }
-
-    PostmanDialog {
-        id: postmanExportDialog
-        objectName: "postmanExportDialog"
-        title: qsTr("Export Postman")
-        placeholder: qsTr("File path")
-        acceptText: qsTr("Export")
-        onAccepted: backend.exportPostmanFile(path)
-    }
-
-    PostmanDialog {
-        id: docsExportDialog
-        objectName: "docsExportDialog"
-        title: qsTr("Export Markdown")
-        placeholder: qsTr("File path")
-        acceptText: qsTr("Export")
-        onAccepted: backend.exportDocsFile(path)
-    }
-
-
-    Dialog {
+    Sheet {
         id: folderDialog
         objectName: "folderDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
         title: qsTr("New folder")
-        padding: 24
-        standardButtons: Dialog.NoButton
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
         onOpened: {
             folderNameField.text = ""
             folderNameField.forceActiveFocus()
@@ -1762,84 +1675,47 @@ ApplicationWindow {
         }
 
         ColumnLayout {
-            implicitWidth: 360
             spacing: 12
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-            TextField {
+            Field {
                 id: folderNameField
                 objectName: "folderNameField"
                 Layout.fillWidth: true
+                Layout.preferredWidth: 360
                 placeholderText: qsTr("Name")
-                font.pixelSize: theme.textSize
-                Material.roundedScale: theme.radius
-                selectByMouse: true
                 onAccepted: folderDialog.accept()
             }
-            DialogButtonBox {
-                Layout.fillWidth: true
-                LayoutMirroring.enabled: win.rightToLeft
-                Button {
-                    text: qsTr("Cancel")
-                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
-                Button {
-                    text: qsTr("Add")
-                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
+            SheetButtons {
+                acceptText: qsTr("Add")
+                onAccepted: folderDialog.accept()
+                onRejected: folderDialog.reject()
             }
         }
     }
 
-    Dialog {
+    Sheet {
         id: deleteFolderDialog
         objectName: "deleteFolderDialog"
-        anchors.centerIn: Overlay.overlay
-        modal: true
-        focus: true
         title: qsTr("Delete folder")
-        padding: 24
-        standardButtons: Dialog.NoButton
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.color: theme.colors.selection
-            radius: theme.radius
-        }
-        onOpened: cancelDeleteFolder.forceActiveFocus()
+        onOpened: cancelDeleteFolder.rejectButton.forceActiveFocus()
         onAccepted: backend.deleteFolder(backend.currentFolderId)
 
         ColumnLayout {
-            implicitWidth: 400
             spacing: 16
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
             Label {
                 Layout.fillWidth: true
+                Layout.preferredWidth: 400
                 wrapMode: Text.Wrap
                 text: qsTr("Delete %1? Everything inside moves up a level.").arg(backend.currentFolderName.length ? backend.currentFolderName : qsTr("Untitled"))
-                font.pixelSize: theme.textSize
             }
-            DialogButtonBox {
-                Layout.fillWidth: true
-                LayoutMirroring.enabled: win.rightToLeft
-                Button {
-                    id: cancelDeleteFolder
-                    text: qsTr("Cancel")
-                    DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
-                Button {
-                    text: qsTr("Delete")
-                    DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                }
+            SheetButtons {
+                id: cancelDeleteFolder
+                acceptText: qsTr("Delete")
+                onAccepted: deleteFolderDialog.accept()
+                onRejected: deleteFolderDialog.reject()
             }
         }
     }

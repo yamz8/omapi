@@ -1,18 +1,35 @@
 # Omapi
 
-Send an HTTP request and read the response. Pick a method and a URL, add headers, a body, or a token, and send it from the keyboard.
-
-`share/demo-collection.json` is a made-up collection that uses every part of the window: folders, an environment, each body, each kind of auth, and checks. The names and tokens in it are examples.
+Send an HTTP request and read the response. Pick a method and a URL, add headers, a body, or a token, and send it from the keyboard. Omapi follows the Omarchy theme and language, and runs on any Linux desktop with Qt 6.
 
 ![Omapi showing a request and its JSON response](screenshot.png)
 
-Write `{{name}}` in the URL, a header, or the body and set the value under Variables. Those variables are shared by every saved request. An environment above the editor overrides them on the next send and is saved with the requests; None uses only the shared variables. Requests are kept in `~/.local/share/omapi/collection.json` on this machine, including tokens, in plain text.
+## What it does
 
-Ctrl+Shift+O imports a Postman collection in place of the saved requests. A folder is kept in the name, as `Folder / Name`, and the collection's variables replace the shared ones. Ctrl+Shift+P writes the requests back out, and Ctrl+Shift+K writes them as Markdown. Each send is appended to `history.json` beside the collection. Ctrl+Shift+H lists them, newest first.
+- **Requests in folders.** The list on the left is a tree. Click a folder to fold it; a new request or folder goes into the folder you last touched. Ctrl+Up and Ctrl+Down walk the requests that are showing.
+- **Params, headers, body, auth, and checks.** The body is raw text, a form, multipart, or GraphQL, and JSON is colored as you type it. Auth is a bearer token, Basic, an API key in a header or the query, or an OAuth client-credentials token Omapi fetches for you.
+- **Variables and environments.** Write `{{name}}` in the URL, a header, or the body and set the value under Variables. Those are shared by every request. Pick an environment at the top right, and its values override the shared ones on the next send.
+- **Checks.** A request can check the status, a header, or a JSON path such as `users.0.name` after each send. Ctrl+Shift+Enter runs every saved request and reports which checks failed.
+- **Import and export.** Ctrl+Shift+I takes a cURL command, such as one copied from a browser's network tab. Ctrl+Shift+E copies the open request as cURL, Python, or JavaScript, with variables filled in. Ctrl+Shift+O opens a Postman collection and adds it beside what is saved, in a folder of its own with its folders, bodies, and auth kept. Ctrl+Shift+P writes every folder and request back out as Postman, and Ctrl+Shift+K as Markdown. All three use the desktop's own file dialog.
+- **History and a mock server.** Each send is appended to a history of the last 200, and Ctrl+Shift+H lists them, newest first. Ctrl+M serves every saved request's path on 127.0.0.1, answering with its body, to try a client against.
 
-Requests can be grouped into folders. Ctrl+Shift+N asks for a folder name. The list shows the folder you have open, and a request with no folder stays at the top. Menu, in that list, opens import, export, history, the mock server, and the shortcut list. The same keys still work.
+Drag the line between the request and the response to give either one more room. The three dots above the list open a menu of everything that is not a field, with its key beside it.
 
-Drag the line between the request and the response to give either one more room. A short list stays short, so the response is not pushed to the bottom.
+## Build
+
+Omapi needs CMake, a C++17 compiler, and Qt 6 (base, declarative, and SVG).
+
+```sh
+bin/build                                  # build/omapi
+bin/test                                   # the tests, offscreen
+cmake --install build --prefix ~/.local    # the app launcher entry
+```
+
+## Where things are kept
+
+Requests are saved to `~/.local/share/omapi/collection.json`, with `history.json` and `cookies.json` beside it. Tokens and passwords are in those files as plain text, so they are readable by you alone. `share/demo-collection.json` is a made-up collection that uses every part of the window; copy it over `collection.json` to look around. The names and tokens in it are examples.
+
+A redirect to another host is followed without the Authorization header, the cookies, or the API key, and an API key sent in the query is left out of the history.
 
 ## Shortcuts
 

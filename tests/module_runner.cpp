@@ -62,6 +62,16 @@ private slots:
         QVERIFY(name.at(0).passed);
         QCOMPARE(name.at(0).message, QStringLiteral("user.name is Ada"));
 
+        // A number in the path steps into an array.
+        const QByteArray list = "{\"users\":[{\"name\":\"Ada\"},{\"name\":\"Grace\"}]}";
+        const QVector<CheckResult> second = runChecks(
+            {{QStringLiteral("json"), QStringLiteral("users.1.name"), QStringLiteral("Grace")}}, 200, {}, list);
+        QVERIFY2(second.at(0).passed, qPrintable(second.at(0).message));
+        const QVector<CheckResult> past = runChecks(
+            {{QStringLiteral("json"), QStringLiteral("users.2.name"), QStringLiteral("Grace")}}, 200, {}, list);
+        QVERIFY(!past.at(0).passed);
+        QCOMPARE(past.at(0).message, QStringLiteral("users.2 is missing"));
+
         // 2.0 is a whole number. Its text has no decimal, so the check says "2".
         const QVector<CheckResult> count =
             runChecks({{QStringLiteral("json"), QStringLiteral("count"), QStringLiteral("2")}}, 200, {},

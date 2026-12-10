@@ -64,6 +64,10 @@ struct Folder {
 // request itself.
 class CookieJar;
 
+class QQuickTextDocument;
+class FilePicker;
+struct CollectionNode;
+
 class Backend : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int requestCount READ requestCount NOTIFY requestsChanged)
@@ -288,6 +292,13 @@ public:
     Q_INVOKABLE bool exportPostmanFile(const QString &path);
     Q_INVOKABLE bool exportDocsFile(const QString &path);
     Q_INVOKABLE void clearHistory();
+    // The desktop's open or save dialog for import-postman, export-postman,
+    // or export-docs. What is chosen is then imported or written.
+    Q_INVOKABLE void chooseFile(const QString &purpose);
+    // Tests answer for the user with their own picker.
+    void setFilePicker(FilePicker *picker);
+    // A JSON highlighter on a TextEdit's document, owned by that document.
+    Q_INVOKABLE QObject *highlighter(QQuickTextDocument *document);
 
 signals:
     void requestsChanged();
@@ -352,6 +363,11 @@ private:
     QString freshEnvironmentName() const;
     void readEnvironments(const QJsonObject &root);
     bool writeFile(const QString &path, const QByteArray &bytes);
+    static QString expandHome(const QString &path);
+    QVector<CollectionNode> tree() const;
+    FilePicker *m_picker = nullptr;
+    QString m_pickPurpose;
+    Request resolvedForCopy(const Request &saved) const;
 
     QString m_file;
     bool m_persist = true;
@@ -422,5 +438,10 @@ private:
     QString m_sentRequestId;
     QString m_sentMethod;
     QString m_sentUrl;
+    // The API key of the send in flight: its header is not forwarded to
+    // another host, and its query name is kept out of the history.
+    QByteArray m_sentKeyHeader;
+    QString m_sentKeyQuery;
+    QString m_oauthRequestId;
     QVariantList m_history;
 };

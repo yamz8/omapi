@@ -19,4 +19,5 @@ struct PostmanImport {
 PostmanImport importPostman(const QByteArray &json);
 
 // Collection v2.1. info.name is always Omapi; the tree is the item array.
+// Checks are not written: Postman's tests are scripts, and these are not.
 QByteArray exportPostman(const QVector<CollectionNode> &items, const QVector<Pair> &variables);

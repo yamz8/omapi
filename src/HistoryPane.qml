@@ -23,8 +23,12 @@ Popup {
 
     background: Rectangle {
         color: theme.background
-        border.color: theme.colors.selection
+        border.width: 1
+        border.color: Qt.alpha(theme.foreground, 0.2)
         radius: theme.radius
+    }
+    Overlay.modal: Rectangle {
+        color: Qt.rgba(0, 0, 0, theme.light ? 0.3 : 0.55)
     }
 
     function newestFirst(entries) {
@@ -51,7 +55,7 @@ Popup {
             return colors.red
         if (method === "OPTIONS")
             return colors.cyan
-        return colors.muted
+        return Qt.alpha(theme.foreground, 0.6)
     }
 
     function statusColor(code) {
@@ -99,13 +103,10 @@ Popup {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
-            Button {
+            Btn {
                 objectName: "historyClear"
                 text: qsTr("Clear history")
                 enabled: backend.history.length > 0
-                flat: true
-                font.pixelSize: theme.textSize
-                Material.roundedScale: theme.radius
                 onClicked: backend.clearHistory()
             }
         }
@@ -115,7 +116,7 @@ Popup {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: qsTr("Click a row to copy its URL into the selected request.")
-            color: theme.colors.muted
+            color: Qt.alpha(theme.foreground, 0.6)
             font.pixelSize: theme.textSize
         }
 
@@ -128,7 +129,7 @@ Popup {
             verticalAlignment: Text.AlignVCenter
             wrapMode: Text.Wrap
             text: qsTr("No history yet")
-            color: theme.colors.muted
+            color: Qt.alpha(theme.foreground, 0.6)
             font.pixelSize: theme.textSize + 2
         }
 
@@ -142,7 +143,7 @@ Popup {
             spacing: 2
             model: pane.rows
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: ThinBar {}
 
             delegate: Item {
                 id: historyRow
@@ -153,12 +154,12 @@ Popup {
                 property string entryMethod: modelData.method
                 property int entryStatus: modelData.status
                 width: ListView.view ? ListView.view.width : 0
-                height: Math.max(40, theme.textSize + 24)
+                height: Math.round(theme.textSize * 2.7)
 
                 Rectangle {
                     anchors.fill: parent
-                    radius: Math.min(4, theme.radius)
-                    color: rowClick.containsMouse ? theme.colors.selection : "transparent"
+                    radius: Math.min(6, theme.radius)
+                    color: rowClick.containsMouse ? Qt.alpha(theme.foreground, 0.08) : "transparent"
 
                     RowLayout {
                         anchors.fill: parent
@@ -176,7 +177,7 @@ Popup {
                         Label {
                             text: historyRow.entryStatus > 0 ? historyRow.entryStatus : "\u2014"
                             color: historyRow.entryStatus > 0 ? pane.statusColor(historyRow.entryStatus)
-                                                              : (historyRow.modelData.error ? theme.colors.red : theme.colors.muted)
+                                                              : (historyRow.modelData.error ? theme.colors.red : Qt.alpha(theme.foreground, 0.6))
                             font.bold: true
                             font.pixelSize: theme.textSize
                             Layout.preferredWidth: Math.max(40, theme.textSize * 3)
@@ -190,7 +191,7 @@ Popup {
                         }
                         Label {
                             text: pane.formatSent(historyRow.modelData.sentAt, translator.language)
-                            color: theme.colors.muted
+                            color: Qt.alpha(theme.foreground, 0.6)
                             font.pixelSize: Math.max(11, theme.textSize - 1)
                             elide: Text.ElideRight
                             Layout.preferredWidth: Math.max(128, theme.textSize * 9)

@@ -15,6 +15,8 @@
 
 #include "backend.h"
 #include "docs.h"
+#include "filepicker.h"
+#include "folders.h"
 #include "pairmodel.h"
 #include "postman.h"
 #include "theme.h"
@@ -87,13 +89,39 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
 
 } // namespace
 
+// Answers the open and save dialogs the way a user would.
+class FakePicker : public FilePicker {
+public:
+    QUrl answer;
+    bool dismiss = false;
+    bool fail = false;
+    QStringList asked;
+
+    void open(const QString &, const QString &, const QStringList &patterns) override {
+        asked << "open " + patterns.join(' ');
+        reply();
+    }
+    void save(const QString &, const QString &suggestedName, const QString &, const QStringList &patterns) override {
+        asked << "save " + suggestedName + ' ' + patterns.join(' ');
+        reply();
+    }
+
+private:
+    void reply() {
+        if (fail)
+            emit failed("no portal");
+        else if (!dismiss)
+            emit selected(answer);
+    }
+};
+
 class PostmanUiModule : public QObject {
     Q_OBJECT
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
-    void importReplacesRequestsVariablesAndSaves() {
+    void importAddsAFolderAndKeepsWhatWasThere() {
         QTemporaryDir dir;
         const QString collection = dir.filePath("collection.json");
         const QString postman = dir.filePath("users.postman.json");
@@ -103,40 +131,156 @@ private slots:
         backend.addRequest();
         backend.setName("Keep");
         backend.setUrl("https://old.example/keep");
-        backend.variables()->add("old", "gone");
+        backend.variables()->add("old", "mine");
+        backend.variables()->add("host", "https://mine.example");
         QVERIFY(backend.saveNow());
 
         QVERIFY(backend.importPostmanFile(postman));
         QCOMPARE(backend.errorCode(), QString());
-        QCOMPARE(backend.requestCount(), 4);
-        QCOMPARE(backend.name(), QString("Users / Ping"));
+        // What was saved is still there, and the collection is beside it in
+        // folders: Users, the unnamed one, and Account.
+        QCOMPARE(backend.requestCount(), 5);
+        QCOMPARE(backend.folderCount(), 3);
+        const QVariantList folders = backend.folders();
+        QCOMPARE(folders.at(0).toMap().value("name").toString(), QString("Users"));
+        QCOMPARE(folders.at(0).toMap().value("parentId").toString(), QString());
+        QCOMPARE(folders.at(2).toMap().value("name").toString(), QString("Account"));
+        QCOMPARE(folders.at(2).toMap().value("parentId").toString(), folders.at(0).toMap().value("id").toString());
+
+        // The first imported request is open, in the collection's folder.
+        QCOMPARE(backend.currentIndex(), 1);
+        QCOMPARE(backend.name(), QString("Ping"));
         QCOMPARE(backend.url(), QString("https://example.com/ping"));
-        backend.setCurrentIndex(1);
-        QCOMPARE(backend.name(), QString("Users / Skipped"));
-        QCOMPARE(backend.url(), QString("https://example.com/skipped"));
+        QCOMPARE(backend.currentRequestFolderId(), folders.at(0).toMap().value("id").toString());
+        backend.setCurrentIndex(0);
+        QCOMPARE(backend.name(), QString("Keep"));
         backend.setCurrentIndex(2);
-        QCOMPARE(backend.name(), QString("Users / Account / Me"));
+        QCOMPARE(backend.name(), QString("Skipped"));
+        backend.setCurrentIndex(3);
+        QCOMPARE(backend.name(), QString("Me"));
         QCOMPARE(backend.method(), QString("GET"));
         QCOMPARE(backend.url(), QString("https://example.com/v1/me"));
         QCOMPARE(backend.auth(), QString("bearer"));
         QCOMPARE(backend.token(), QString("sekrit"));
         QCOMPARE(backend.body(), QString("{\"id\":1}"));
-        backend.setCurrentIndex(3);
-        QCOMPARE(backend.name(), QString("Users / Account"));
-        QCOMPARE(backend.url(), QString("https://example.com/anon"));
+        QCOMPARE(backend.currentRequestFolderId(), folders.at(2).toMap().value("id").toString());
 
-        QCOMPARE(backend.variables()->rowCount(), 1);
-        QCOMPARE(pair(backend.variables(), 0, PairModel::KeyRole), QString("host"));
-        QCOMPARE(pair(backend.variables(), 0, PairModel::ValueRole), QString("https://example.com"));
+        // A variable that was already set keeps its value.
+        QCOMPARE(backend.variables()->rowCount(), 2);
+        QCOMPARE(pair(backend.variables(), 1, PairModel::KeyRole), QString("host"));
+        QCOMPARE(pair(backend.variables(), 1, PairModel::ValueRole), QString("https://mine.example"));
 
         Backend again(collection);
-        QCOMPARE(again.requestCount(), 4);
-        QCOMPARE(again.name(), QString("Users / Ping"));
-        again.setCurrentIndex(2);
-        QCOMPARE(again.name(), QString("Users / Account / Me"));
+        QCOMPARE(again.requestCount(), 5);
+        QCOMPARE(again.folderCount(), 3);
+        again.setCurrentIndex(3);
+        QCOMPARE(again.name(), QString("Me"));
         QCOMPARE(again.token(), QString("sekrit"));
-        QCOMPARE(again.variables()->rowCount(), 1);
-        QCOMPARE(pair(again.variables(), 0, PairModel::KeyRole), QString("host"));
+
+        // A second import of the same file is a second copy, not a collision.
+        QVERIFY(again.importPostmanFile(postman));
+        QCOMPARE(again.requestCount(), 9);
+        QCOMPARE(again.folderCount(), 6);
+    }
+
+    void everyBodyAndAuthSurvivesExportAndImport() {
+        Request form;
+        form.name = "Form";
+        form.method = "POST";
+        form.url = "https://example.com/form";
+        form.bodyMode = "form";
+        form.formFields = {{"name", "Ada", true}, {"skip", "me", false}};
+        form.auth = "apikey";
+        form.apiKeyName = "X-Api-Key";
+        form.apiKeyValue = "k";
+        form.apiKeyIn = "query";
+        Request parts = form;
+        parts.name = "Parts";
+        parts.bodyMode = "multipart";
+        parts.auth = "basic";
+        parts.username = "ada";
+        parts.password = "pw";
+        Request query;
+        query.name = "Query";
+        query.method = "POST";
+        query.url = "https://example.com/graphql";
+        query.bodyMode = "graphql";
+        query.body = "{ users { name } }";
+        query.graphqlVariables = "{\"n\":1}";
+        query.auth = "oauth";
+        query.token = "t";
+        query.oauthTokenUrl = "https://example.com/token";
+        query.oauthClientId = "id";
+        query.oauthClientSecret = "secret";
+        query.oauthScope = "read";
+
+        CollectionNode folder;
+        folder.folder = true;
+        folder.name = "Inside";
+        for (const Request &request : {parts, query}) {
+            CollectionNode node;
+            node.name = request.name;
+            node.request = request;
+            folder.children.append(node);
+        }
+        CollectionNode loose;
+        loose.name = form.name;
+        loose.request = form;
+
+        const PostmanImport back = importPostman(exportPostman({folder, loose}, {}));
+        QCOMPARE(back.error, QString());
+        const QVector<CollectionNode> top = back.items.at(0).children;
+        QCOMPARE(top.size(), 2);
+        QVERIFY(top.at(0).folder);
+        QCOMPARE(top.at(0).name, QString("Inside"));
+        const Request gotParts = top.at(0).children.at(0).request;
+        QCOMPARE(gotParts.bodyMode, QString("multipart"));
+        QCOMPARE(gotParts.formFields.size(), 2);
+        QCOMPARE(gotParts.formFields.at(0).value, QString("Ada"));
+        QVERIFY(!gotParts.formFields.at(1).included);
+        QCOMPARE(gotParts.auth, QString("basic"));
+        QCOMPARE(gotParts.password, QString("pw"));
+        const Request gotQuery = top.at(0).children.at(1).request;
+        QCOMPARE(gotQuery.bodyMode, QString("graphql"));
+        QCOMPARE(gotQuery.body, query.body);
+        QCOMPARE(gotQuery.graphqlVariables, query.graphqlVariables);
+        QCOMPARE(gotQuery.auth, QString("oauth"));
+        QCOMPARE(gotQuery.token, QString("t"));
+        QCOMPARE(gotQuery.oauthTokenUrl, query.oauthTokenUrl);
+        QCOMPARE(gotQuery.oauthClientId, QString("id"));
+        QCOMPARE(gotQuery.oauthClientSecret, QString("secret"));
+        QCOMPARE(gotQuery.oauthScope, QString("read"));
+        const Request gotForm = top.at(1).request;
+        QCOMPARE(gotForm.bodyMode, QString("form"));
+        QCOMPARE(gotForm.formFields.at(0).key, QString("name"));
+        QCOMPARE(gotForm.auth, QString("apikey"));
+        QCOMPARE(gotForm.apiKeyName, QString("X-Api-Key"));
+        QCOMPARE(gotForm.apiKeyValue, QString("k"));
+        QCOMPARE(gotForm.apiKeyIn, QString("query"));
+    }
+
+    void authIsInheritedFromTheFolderAndTheCollection() {
+        // Single quotes stand in for double ones: moc cannot read a raw string.
+        const QByteArray json = QByteArray(
+            "{'info': {'name': 'Inherit'},"
+            " 'auth': {'type': 'bearer', 'bearer': [{'key': 'token', 'value': 'top'}]},"
+            " 'item': ["
+            "  {'name': 'Uses the collection', 'request': {'method': 'GET', 'url': 'https://example.com/a'}},"
+            "  {'name': 'Folder', 'auth': {'type': 'basic', 'basic': [{'key': 'username', 'value': 'ada'}]},"
+            "   'item': ["
+            "    {'name': 'Uses the folder', 'request': {'method': 'GET', 'url': 'https://example.com/b'}},"
+            "    {'name': 'Has none', 'request': {'method': 'GET', 'url': 'https://example.com/c',"
+            "     'auth': {'type': 'noauth'}}}"
+            "   ]}"
+            " ]}").replace('\'', '"');
+        const PostmanImport imported = importPostman(json);
+        QCOMPARE(imported.error, QString());
+        const QVector<CollectionNode> top = imported.items.at(0).children;
+        QCOMPARE(top.at(0).request.auth, QString("bearer"));
+        QCOMPARE(top.at(0).request.token, QString("top"));
+        QCOMPARE(top.at(1).children.at(0).request.auth, QString("basic"));
+        QCOMPARE(top.at(1).children.at(0).request.username, QString("ada"));
+        QCOMPARE(top.at(1).children.at(1).request.auth, QString("none"));
     }
 
     void badFileSetsPostmanErrorAndLeavesTheCollection() {
@@ -201,8 +345,9 @@ private slots:
         round.addRequest();
         round.setName("Old");
         QVERIFY(round.importPostmanFile(postman));
-        QCOMPARE(round.requestCount(), 1);
-        QCOMPARE(round.name(), QString("Omapi / List"));
+        QCOMPARE(round.requestCount(), 2);
+        QCOMPARE(round.currentFolderName(), QString("Omapi"));
+        QCOMPARE(round.name(), QString("List"));
         QCOMPARE(round.method(), QString("POST"));
         QCOMPARE(round.url(), QString("https://example.com/v1/users"));
         QCOMPARE(round.body(), QString("{\"name\":\"Ada\"}"));
@@ -255,12 +400,14 @@ private slots:
         QCOMPARE(backend.errorCode(), QString());
     }
 
-    void dialogEnterWritesAndEscapeDoesNot() {
+    void shortcutsAskForAFileAndADismissedDialogDoesNothing() {
         QTemporaryDir dir;
         Translator translator(dir.filePath("language"));
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
         Backend backend(dir.filePath("collection.json"));
+        FakePicker picker;
+        backend.setFilePicker(&picker);
         const QString postman = dir.filePath("users.postman.json");
         QVERIFY(writeFile(postman, QJsonDocument(collectionJson()).toJson(QJsonDocument::Compact)));
 
@@ -296,60 +443,49 @@ private slots:
         QVERIFY(listed.contains("Export a Postman collection"));
         QVERIFY(listed.contains("Export a Markdown document"));
 
-        auto *importDialog = window->findChild<QObject *>("postmanImportDialog");
-        auto *exportDialog = window->findChild<QObject *>("postmanExportDialog");
-        auto *docsDialog = window->findChild<QObject *>("docsExportDialog");
-        QVERIFY(importDialog);
-        QVERIFY(exportDialog);
-        QVERIFY(docsDialog);
-
+        // Closing the dialog chooses nothing, and nothing happens.
+        picker.dismiss = true;
         QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(importDialog->property("opened").toBool());
-        auto *importField = importDialog->findChild<QQuickItem *>("pathField");
-        QVERIFY(importField);
-        QTRY_VERIFY(importField->hasActiveFocus());
-        importField->setProperty("text", postman);
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(!importDialog->property("visible").toBool());
+        QCOMPARE(picker.asked, QStringList{"open *.json"});
+        QCOMPARE(backend.requestCount(), 0);
+
+        picker.dismiss = false;
+        picker.answer = QUrl::fromLocalFile(postman);
+        QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier | Qt::ShiftModifier);
         QCOMPARE(backend.requestCount(), 4);
-        QCOMPARE(backend.name(), QString("Users / Ping"));
+        QCOMPARE(backend.name(), QString("Ping"));
+        QCOMPARE(backend.errorCode(), QString());
 
         const QString exported = dir.filePath("from-dialog.postman.json");
+        picker.dismiss = true;
+        picker.answer = QUrl::fromLocalFile(exported);
         QTest::keyClick(window, Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(exportDialog->property("opened").toBool());
-        auto *exportField = exportDialog->findChild<QQuickItem *>("pathField");
-        QVERIFY(exportField);
-        exportField->setProperty("text", exported);
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!exportDialog->property("visible").toBool());
+        QCOMPARE(picker.asked.last(), QString("save omapi.postman_collection.json *.json"));
         QVERIFY(!QFile::exists(exported));
-        QCOMPARE(backend.requestCount(), 4);
 
+        picker.dismiss = false;
         QTest::keyClick(window, Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(exportDialog->property("opened").toBool());
-        exportField->setProperty("text", exported);
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(!exportDialog->property("visible").toBool());
         QVERIFY(QFile::exists(exported));
         QVERIFY(readFile(exported).contains("https://example.com/ping"));
+        // The folders are written as folders.
+        const QJsonArray items = QJsonDocument::fromJson(readFile(exported)).object().value("item").toArray();
+        QCOMPARE(items.at(0).toObject().value("name").toString(), QString("Users"));
+        QVERIFY(items.at(0).toObject().value("item").isArray());
 
         const QString markdown = dir.filePath("from-dialog.md");
+        picker.answer = QUrl::fromLocalFile(markdown);
         QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(docsDialog->property("opened").toBool());
-        auto *docsField = docsDialog->findChild<QQuickItem *>("pathField");
-        QVERIFY(docsField);
-        docsField->setProperty("text", markdown);
-        QTest::keyClick(window, Qt::Key_Escape);
-        QTRY_VERIFY(!docsDialog->property("visible").toBool());
-        QVERIFY(!QFile::exists(markdown));
-
-        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
-        QTRY_VERIFY(docsDialog->property("opened").toBool());
-        docsField->setProperty("text", markdown);
-        QTest::keyClick(window, Qt::Key_Return);
-        QTRY_VERIFY(!docsDialog->property("visible").toBool());
+        QCOMPARE(picker.asked.last(), QString("save omapi.md *.md"));
         QVERIFY(readFile(markdown).contains("https://example.com/ping"));
-        QVERIFY(readFile(markdown).contains("Users / Ping"));
+        QVERIFY(readFile(markdown).contains("Users"));
+
+        // A desktop with no file dialog says so in the window.
+        picker.fail = true;
+        QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(backend.errorCode(), QString("picker"));
+        auto *error = item(window->contentItem(), "errorLabel");
+        QVERIFY(error);
+        QVERIFY(error->property("text").toString().contains("no portal"));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

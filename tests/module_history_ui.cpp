@@ -251,12 +251,16 @@ private slots:
 
         EnvGuard shot("OMARCHY_LOOK_SCREENSHOT", "1");
         Backend backend(dir.filePath(QStringLiteral("collection.json")));
-        QCOMPARE(backend.history().size(), 0);
+        // The picture shows made-up sends, never the ones on disk.
+        const int shown = backend.history().size();
+        QVERIFY(shown > 0);
+        for (const QVariant &row : backend.history())
+            QVERIFY(!row.toMap().value(QStringLiteral("url")).toString().contains(QStringLiteral("secret")));
         backend.setTimeoutMs(300);
         backend.setUrl(QStringLiteral("http://127.0.0.1:9/look"));
         backend.send();
         QTRY_VERIFY(!backend.busy());
-        QCOMPARE(backend.history().size(), 0);
+        QCOMPARE(backend.history().size(), shown);
         const QVector<HistoryEntry> stored = readHistory(dir.filePath(QStringLiteral("history.json")));
         QCOMPARE(stored.size(), 1);
         QCOMPARE(stored.at(0).id, QStringLiteral("planted"));

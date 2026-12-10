@@ -7,6 +7,8 @@
 #include "docs.h"
 #include "environments.h"
 #include "folders.h"
+#include "highlighter.h"
+#include "portalfilepicker.h"
 #include "history.h"
 #include "postman.h"
 
@@ -20,6 +22,13 @@
 #include <QJsonDocument>
 #include <QNetworkRequest>
 #include <QHash>
+#include <QQuickTextDocument>
+#include <QUrlQuery>
+#include <QScopeGuard>
+#include <QRegularExpression>
+#include <QCoreApplication>
+#include <QNetworkCookie>
+#include <functional>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
@@ -253,49 +262,6 @@ bool isUtf8(const QByteArray &bytes) {
     QStringDecoder decoder(QStringDecoder::Utf8);
     decoder.decode(bytes);
     return !decoder.hasError();
-}
-
-// A flat row cannot show a tree. The folder path stays in the name, joined
-// the way a person would say it: "Account / Me". An empty folder is left
-// out, or the join would read "Account /  / Me".
-QString withFolders(const QStringList &folders, const QString &name) {
-    if (folders.isEmpty())
-        return name;
-    if (name.isEmpty())
-        return folders.join(QStringLiteral(" / "));
-    return folders.join(QStringLiteral(" / ")) + QStringLiteral(" / ") + name;
-}
-
-void prefixFolderNames(QVector<CollectionNode> &nodes, const QStringList &folders) {
-    for (CollectionNode &node : nodes) {
-        if (node.folder) {
-            QStringList next = folders;
-            if (!node.name.isEmpty())
-                next.append(node.name);
-            prefixFolderNames(node.children, next);
-            continue;
-        }
-        const QString leaf = node.request.name.isEmpty() ? node.name : node.request.name;
-        const QString prefixed = withFolders(folders, leaf);
-        node.name = prefixed;
-        node.request.name = prefixed;
-        if (!node.children.isEmpty())
-            prefixFolderNames(node.children, folders);
-    }
-}
-
-QVector<CollectionNode> nodesFromRequests(const QVector<Request> &requests) {
-    QVector<CollectionNode> nodes;
-    nodes.reserve(requests.size());
-    for (const Request &request : requests) {
-        CollectionNode node;
-        node.folder = false;
-        node.id = request.id;
-        node.name = request.name;
-        node.request = request;
-        nodes.append(node);
-    }
-    return nodes;
 }
 
 } // namespace
@@ -1040,11 +1006,21 @@ void Backend::send() {
 
     const Request &request = m_requests.at(m_current);
     QStringList missing;
-    const QString urlText = substitute(request.url.trimmed(), &missing);
-    const QString bodyText = substitute(request.body, &missing);
-    const QString token = substitute(request.token, &missing);
-    const QString username = substitute(request.username, &missing);
-    const QString password = substitute(request.password, &missing);
+    QString urlText = substitute(request.url.trimmed(), &missing);
+    // "localhost:8080/health" is a host, not a scheme called localhost.
+    static const QRegularExpression hasScheme(QStringLiteral("^[A-Za-z][A-Za-z0-9+.-]*://"));
+    if (!urlText.isEmpty() && !hasScheme.match(urlText).hasMatch())
+        urlText.prepend(QStringLiteral("http://"));
+    // Only what the chosen body and auth use is read, so a {{name}} left in
+    // a field that is not sent cannot block the send.
+    const bool textBody = request.bodyMode != QLatin1String("form") && request.bodyMode != QLatin1String("multipart");
+    const bool tokenAuth = request.auth == QLatin1String("bearer") || request.auth == QLatin1String("oauth");
+    const bool basicAuth = request.auth == QLatin1String("basic");
+    const bool keyAuth = request.auth == QLatin1String("apikey");
+    const QString bodyText = textBody ? substitute(request.body, &missing) : QString();
+    const QString token = tokenAuth ? substitute(request.token, &missing) : QString();
+    const QString username = basicAuth ? substitute(request.username, &missing) : QString();
+    const QString password = basicAuth ? substitute(request.password, &missing) : QString();
 
     struct Header {
         QString key;
@@ -1062,8 +1038,10 @@ void Backend::send() {
         return;
     }
     QString urlTextFinal = urlText;
-    const QString apiKeyName = substitute(request.apiKeyName, &missing);
-    const QString apiKeyValue = substitute(request.apiKeyValue, &missing);
+    const QString apiKeyName = keyAuth ? substitute(request.apiKeyName, &missing) : QString();
+    const QString apiKeyValue = keyAuth ? substitute(request.apiKeyValue, &missing) : QString();
+    m_sentKeyHeader.clear();
+    m_sentKeyQuery.clear();
     missing.removeDuplicates();
     if (!missing.isEmpty()) {
         setError(QStringLiteral("unknown-variable"), missing.join(QStringLiteral(", ")));
@@ -1083,14 +1061,21 @@ void Backend::send() {
             copy.headers.append({header.key, header.value, true});
         const Request keyed = applyApiKey(copy, apiKeyName, apiKeyValue, where);
         if (where == ApiKeyIn::Header) {
+            m_sentKeyHeader = apiKeyName.trimmed().toUtf8();
             headers.clear();
             for (const Pair &pair : keyed.headers)
                 if (pair.included && !pair.key.isEmpty())
                     headers.append({pair.key, pair.value});
         } else {
             const QByteArray extra = QUrl::toPercentEncoding(apiKeyName) + "=" + QUrl::toPercentEncoding(apiKeyValue);
-            urlTextFinal += urlTextFinal.contains(QLatin1Char('?')) ? QLatin1Char('&') + QString::fromUtf8(extra)
-                                                                    : QLatin1Char('?') + QString::fromUtf8(extra);
+            // Before any #fragment, which is never sent.
+            const int hash = urlTextFinal.indexOf(QLatin1Char('#'));
+            const QString fragment = hash < 0 ? QString() : urlTextFinal.mid(hash);
+            if (hash >= 0)
+                urlTextFinal.truncate(hash);
+            urlTextFinal += (urlTextFinal.contains(QLatin1Char('?')) ? QLatin1Char('&') : QLatin1Char('?'))
+                            + QString::fromUtf8(extra) + fragment;
+            m_sentKeyQuery = apiKeyName;
             Q_UNUSED(keyed);
         }
     }
@@ -1124,8 +1109,33 @@ void Backend::send() {
     bool hasContentType = false;
     bool hasUserAgent = false;
     for (const Header &header : headers) {
-        if (header.key.compare(QLatin1String("Authorization"), Qt::CaseInsensitive) == 0 && request.auth != QLatin1String("none"))
+        // Bearer, Basic, and OAuth write Authorization themselves. An API key
+        // may be named Authorization, and that one is the user's to send.
+        if (header.key.compare(QLatin1String("Authorization"), Qt::CaseInsensitive) == 0 && (tokenAuth || basicAuth))
             continue;
+        // A Cookie row is sent as written. The jar would otherwise replace it
+        // as soon as it held a cookie for this host.
+        if (header.key.compare(QLatin1String("Cookie"), Qt::CaseInsensitive) == 0) {
+            // A Cookie row is sent as written, with the jar's cookies for this
+            // host after it. Left to itself, the jar would replace the row as
+            // soon as it held one cookie.
+            network.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+            QByteArray cookies = header.value.toUtf8().trimmed();
+            QList<QByteArray> written;
+            for (const QByteArray &part : cookies.split(';'))
+                written.append(part.left(part.indexOf('=')).trimmed());
+            if (m_cookies) {
+                for (const QNetworkCookie &cookie : m_cookies->cookiesForUrl(url)) {
+                    if (written.contains(cookie.name()))
+                        continue;
+                    if (!cookies.isEmpty())
+                        cookies += "; ";
+                    cookies += cookie.toRawForm(QNetworkCookie::NameAndValueOnly);
+                }
+            }
+            network.setRawHeader("Cookie", cookies);
+            continue;
+        }
         if (header.key.compare(QLatin1String("Content-Type"), Qt::CaseInsensitive) == 0)
             hasContentType = true;
         if (header.key.compare(QLatin1String("User-Agent"), Qt::CaseInsensitive) == 0)
@@ -1230,10 +1240,15 @@ void Backend::onFinished() {
     m_timeout.stop();
     const bool quiet = m_cancelQuiet;
     m_cancelQuiet = false;
-    if (m_busy) {
-        m_busy = false;
-        emit busyChanged();
-    }
+    // Busy ends when this function does, unless it sends the next hop of a
+    // redirect: the window must not show idle between hops.
+    bool following = false;
+    const auto idle = qScopeGuard([this, &following] {
+        if (!following && m_busy) {
+            m_busy = false;
+            emit busyChanged();
+        }
+    });
     if (quiet)
         return;
     auto failRun = [this](const QString &summary) {
@@ -1279,6 +1294,16 @@ void Backend::onFinished() {
         m_hops.append(QString::number(redirectStatus) + QLatin1Char(' ') + reply->url().toString(QUrl::FullyEncoded));
         QNetworkRequest next = m_pendingRequest;
         next.setUrl(location);
+        // A token is for the host it was written for. Another scheme, host,
+        // or port does not get it, as curl and browsers do not send it on.
+        const QUrl from = reply->url();
+        if (from.scheme() != location.scheme() || from.host() != location.host() || from.port(-1) != location.port(-1)) {
+            next.setRawHeader("Authorization", QByteArray());
+            next.setRawHeader("Proxy-Authorization", QByteArray());
+            next.setRawHeader("Cookie", QByteArray());
+            if (!m_sentKeyHeader.isEmpty())
+                next.setRawHeader(m_sentKeyHeader, QByteArray());
+        }
         QByteArray method = m_pendingMethod;
         QByteArray body = m_pendingBody;
         // 301, 302, and 303 become GET, as browsers do. 307 and 308 keep the body.
@@ -1288,7 +1313,7 @@ void Backend::onFinished() {
             next.setRawHeader("Content-Type", QByteArray());
         }
         ++m_hopCount;
-        m_busy = true;
+        following = true;
         dispatch(next, method, body);
         return;
     }
@@ -1437,9 +1462,20 @@ void Backend::fetchOAuthToken() {
         m_oauthReply->deleteLater();
         m_oauthReply = nullptr;
     }
-    const TokenRequest tokenRequest = oauthClientCredentials(request.oauthTokenUrl.trimmed(), request.oauthClientId,
-                                                             request.oauthClientSecret, request.oauthScope);
+    QStringList missing;
+    const TokenRequest tokenRequest = oauthClientCredentials(substitute(request.oauthTokenUrl.trimmed(), &missing),
+                                                             substitute(request.oauthClientId, &missing),
+                                                             substitute(request.oauthClientSecret, &missing),
+                                                             substitute(request.oauthScope, &missing));
+    missing.removeDuplicates();
+    if (!missing.isEmpty()) {
+        setError(QStringLiteral("unknown-variable"), missing.join(QStringLiteral(", ")));
+        return;
+    }
+    // The token belongs to the request that asked, whichever is open when it arrives.
+    m_oauthRequestId = request.id;
     QNetworkRequest network{QUrl(tokenRequest.url)};
+    network.setTransferTimeout(m_timeoutMs);
     network.setHeader(QNetworkRequest::ContentTypeHeader, tokenRequest.contentType);
     network.setRawHeader("Authorization", tokenRequest.authorization.toUtf8());
     m_oauthReply = m_nam.post(network, tokenRequest.body);
@@ -1463,10 +1499,12 @@ void Backend::onOAuthFinished() {
         setError(QStringLiteral("oauth"), token.error);
         return;
     }
-    if (!hasCurrent())
+    const int row = requestIndexById(m_oauthRequestId);
+    if (row < 0)
         return;
-    m_requests[m_current].token = token.accessToken;
-    emit currentChanged();
+    m_requests[row].token = token.accessToken;
+    if (row == m_current)
+        emit currentChanged();
     clearError();
     scheduleSave();
 }
@@ -1483,7 +1521,12 @@ void Backend::toggleMock() {
     }
     QVector<Example> examples;
     for (const Request &request : m_requests) {
-        const QUrl url(request.url, QUrl::TolerantMode);
+        // "{{host}}/v1/users" is served at /v1/users: the variable stands
+        // for the scheme and host the mock replaces.
+        QString text = request.url.trimmed();
+        static const QRegularExpression leadingVariable(QStringLiteral("^\\{\\{[^}]*\\}\\}"));
+        text.replace(leadingVariable, QStringLiteral("http://mock"));
+        const QUrl url(text, QUrl::TolerantMode);
         if (!url.isValid() || url.path().isEmpty())
             continue;
         Example example;
@@ -1524,6 +1567,8 @@ bool Backend::saveNow() {
         failSave(file.errorString());
         return false;
     }
+    // Tokens and passwords are in this file as plain text, so only the user reads it.
+    QFile::setPermissions(m_file, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     if (m_saveFailed) {
         m_saveFailed = false;
         m_saveError.clear();
@@ -1572,7 +1617,7 @@ void Backend::copyRequestAs(const QString &kind) {
     if (!hasCurrent())
         return;
     commitEditors();
-    const Request &request = m_requests.at(m_current);
+    const Request request = resolvedForCopy(m_requests.at(m_current));
     if (kind == QLatin1String("python"))
         copyToClipboard(exportPython(request));
     else if (kind == QLatin1String("javascript"))
@@ -1581,8 +1626,64 @@ void Backend::copyRequestAs(const QString &kind) {
         copyToClipboard(exportCurl(request));
 }
 
+Request Backend::resolvedForCopy(const Request &saved) const {
+    // The snippet is what a send would put on the wire: variables filled in,
+    // the chosen body encoded, and every kind of auth written out. A variable
+    // that is not set stays as {{name}} for the reader to fill.
+    QStringList ignored;
+    Request request = saved;
+    request.url = substitute(saved.url.trimmed(), &ignored);
+    request.body = substitute(saved.body, &ignored);
+    request.token = substitute(saved.token, &ignored);
+    request.username = substitute(saved.username, &ignored);
+    request.password = substitute(saved.password, &ignored);
+    for (Pair &pair : request.headers)
+        pair.value = substitute(pair.value, &ignored);
+
+    auto dropHeader = [&request](const QString &name) {
+        request.headers.removeIf([&name](const Pair &pair) { return pair.key.trimmed().compare(name, Qt::CaseInsensitive) == 0; });
+    };
+    if (saved.bodyMode == QLatin1String("form") || saved.bodyMode == QLatin1String("multipart")) {
+        QVector<Pair> fields;
+        for (const Pair &field : saved.formFields)
+            fields.append({substitute(field.key, &ignored), substitute(field.value, &ignored), field.included});
+        dropHeader(QStringLiteral("Content-Type"));
+        if (saved.bodyMode == QLatin1String("form")) {
+            request.body = QString::fromUtf8(encodeUrlEncoded(fields));
+            request.contentType = QStringLiteral("application/x-www-form-urlencoded");
+        } else {
+            const Multipart encoded = encodeMultipart(fields, QStringLiteral("omapi-boundary"));
+            request.body = QString::fromUtf8(encoded.body);
+            request.contentType = QString::fromUtf8(encoded.contentType);
+        }
+    } else if (saved.bodyMode == QLatin1String("graphql")) {
+        const GraphqlBody encoded = encodeGraphql(request.body, substitute(saved.graphqlVariables, &ignored));
+        if (encoded.error.isEmpty()) {
+            dropHeader(QStringLiteral("Content-Type"));
+            request.body = encoded.body;
+            request.contentType = encoded.contentType;
+        }
+    }
+    request.bodyMode = QStringLiteral("raw");
+
+    if (saved.auth == QLatin1String("oauth")) {
+        request.auth = QStringLiteral("bearer");
+    } else if (saved.auth == QLatin1String("apikey")) {
+        const QString name = substitute(saved.apiKeyName, &ignored).trimmed();
+        const QString value = substitute(saved.apiKeyValue, &ignored);
+        request.auth = QStringLiteral("none");
+        if (!name.isEmpty() && saved.apiKeyIn == QLatin1String("query")) {
+            request.params.append({name, value, true});
+        } else if (!name.isEmpty()) {
+            dropHeader(name);
+            request.headers.append({name, value, true});
+        }
+    }
+    return request;
+}
+
 bool Backend::importPostmanFile(const QString &path) {
-    QFile file(path.trimmed());
+    QFile file(expandHome(path));
     if (!file.open(QIODevice::ReadOnly)) {
         setError(QStringLiteral("postman"), file.errorString());
         return false;
@@ -1598,50 +1699,125 @@ bool Backend::importPostmanFile(const QString &path) {
         return false;
     }
 
-    // importPostman keeps the collection name as the root folder. Prefixing
-    // every folder into the request name is what makes that tree fit the flat
-    // list. The variables are replaced with it: a request and the names it
-    // uses belong to the same collection.
-    QVector<CollectionNode> tree = imported.items;
-    prefixFolderNames(tree, {});
-    QVector<Request> requests = flatten(tree);
-    for (Request &request : requests) {
-        if (request.id.isEmpty())
-            request.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    }
+    // The collection arrives beside what is already saved, in a folder of its
+    // own named after it. Nothing is replaced, so an import is never a loss.
+    // Every folder and request gets a new id: a second import of the same
+    // file must not collide with the first.
+    QVector<Folder> folders;
+    QVector<Request> requests;
+    const std::function<void(const QVector<CollectionNode> &, const QString &)> walk =
+        [&](const QVector<CollectionNode> &nodes, const QString &parent) {
+            for (const CollectionNode &node : nodes) {
+                if (node.folder) {
+                    Folder folder;
+                    folder.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                    folder.name = node.name.isEmpty() ? tr("Imported") : node.name;
+                    folder.parentId = parent;
+                    folders.append(folder);
+                    walk(node.children, folder.id);
+                    continue;
+                }
+                Request request = node.request;
+                request.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                request.folderId = parent;
+                requests.append(request);
+            }
+        };
+    walk(imported.items, QString());
 
     stopRun();
+    commitEditors();
+    const int first = m_requests.size();
     beginResetModel();
-    m_requests = requests;
-    m_current = -1;
+    m_requests += requests;
     endResetModel();
+    m_folders += folders;
+    emit foldersChanged();
     emit requestsChanged();
-    m_variables->setPairs(imported.variables);
-    if (m_requests.isEmpty()) {
-        loadEditors();
-        clearResponse();
-        emit currentIndexChanged();
-        emit currentChanged();
-        emit urlChanged();
-        emit checksChanged();
-    } else {
-        setCurrentIndex(0);
+    // A variable you already have keeps your value; the rest are added.
+    QVector<Pair> variables = m_variables->pairs();
+    for (const Pair &incoming : imported.variables) {
+        bool known = false;
+        for (const Pair &mine : variables)
+            known = known || mine.key == incoming.key;
+        if (!known)
+            variables.append(incoming);
     }
+    m_variables->setPairs(variables);
+    if (!folders.isEmpty())
+        setCurrentFolder(folders.first().id);
+    if (!requests.isEmpty())
+        setCurrentIndex(first);
     clearError();
-    // A file that could not be read is protected from a later empty save.
-    // Importing is the user replacing that collection, so the new one may be written.
-    m_blockSave = false;
-    return saveNow();
+    scheduleSave();
+    return m_blockSave || saveNow();
+}
+
+QVector<CollectionNode> Backend::tree() const {
+    QSet<QString> visiting;
+    return nodesUnder(QString(), m_folders, m_requests, &visiting);
 }
 
 bool Backend::exportPostmanFile(const QString &path) {
     commitEditors();
-    return writeFile(path.trimmed(), exportPostman(nodesFromRequests(m_requests), m_variables->pairs()));
+    return writeFile(expandHome(path), exportPostman(tree(), m_variables->pairs()));
 }
 
 bool Backend::exportDocsFile(const QString &path) {
     commitEditors();
-    return writeFile(path.trimmed(), collectionMarkdown(nodesFromRequests(m_requests), m_variables->pairs()).toUtf8());
+    return writeFile(expandHome(path), collectionMarkdown(tree(), m_variables->pairs()).toUtf8());
+}
+
+void Backend::setFilePicker(FilePicker *picker) {
+    if (m_picker)
+        m_picker->disconnect(this);
+    m_picker = picker;
+    if (!picker)
+        return;
+    connect(picker, &FilePicker::selected, this, [this](const QUrl &url) {
+        const QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
+        const QString purpose = m_pickPurpose;
+        m_pickPurpose.clear();
+        if (purpose == QLatin1String("import-postman"))
+            importPostmanFile(path);
+        else if (purpose == QLatin1String("export-postman"))
+            exportPostmanFile(path);
+        else if (purpose == QLatin1String("export-docs"))
+            exportDocsFile(path);
+    });
+    connect(picker, &FilePicker::failed, this, [this](const QString &message) {
+        m_pickPurpose.clear();
+        setError(QStringLiteral("picker"), message);
+    });
+}
+
+void Backend::chooseFile(const QString &purpose) {
+    // The look harness must not put a dialog on the user's screen.
+    if (!m_persist)
+        return;
+    if (!m_picker)
+        setFilePicker(new PortalFilePicker(this));
+    m_pickPurpose = purpose;
+    if (purpose == QLatin1String("import-postman"))
+        m_picker->open(tr("Import a Postman collection"), tr("Postman collections"), {QStringLiteral("*.json")});
+    else if (purpose == QLatin1String("export-postman"))
+        m_picker->save(tr("Export a Postman collection"), QStringLiteral("omapi.postman_collection.json"),
+                       tr("Postman collections"), {QStringLiteral("*.json")});
+    else if (purpose == QLatin1String("export-docs"))
+        m_picker->save(tr("Export a Markdown document"), QStringLiteral("omapi.md"), tr("Markdown documents"),
+                       {QStringLiteral("*.md")});
+    else
+        m_pickPurpose.clear();
+}
+
+QString Backend::expandHome(const QString &path) {
+    // The dialogs take a typed path, and a shell is not there to expand ~.
+    const QString trimmed = path.trimmed();
+    if (trimmed == QLatin1String("~"))
+        return QDir::homePath();
+    if (trimmed.startsWith(QLatin1String("~/")))
+        return QDir::homePath() + trimmed.mid(1);
+    return trimmed;
 }
 
 bool Backend::writeFile(const QString &path, const QByteArray &bytes) {
@@ -1701,7 +1877,15 @@ void Backend::recordHistory(QNetworkReply *reply, bool hadResponse) {
     entry.sentAt = QDateTime::currentDateTime().toString(Qt::ISODate);
     if (hadResponse && reply) {
         entry.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        entry.url = reply->url().toString(QUrl::FullyEncoded);
+        QUrl shown = reply->url();
+        // The history file is read back as plain text; an API key sent in the
+        // query does not belong in it.
+        if (!m_sentKeyQuery.isEmpty() && shown.hasQuery()) {
+            QUrlQuery query(shown);
+            query.removeAllQueryItems(m_sentKeyQuery);
+            shown.setQuery(query);
+        }
+        entry.url = shown.toString(QUrl::FullyEncoded);
     }
     if (entry.url.isEmpty())
         entry.url = m_sentUrl;
@@ -1713,6 +1897,12 @@ void Backend::recordHistory(QNetworkReply *reply, bool hadResponse) {
     if (!appendHistory(path, entry))
         return;
     refreshHistory();
+}
+
+QObject *Backend::highlighter(QQuickTextDocument *document) {
+    if (!document || !document->textDocument())
+        return nullptr;
+    return new JsonHighlighter(document->textDocument());
 }
 
 void Backend::clearHistory() {
@@ -1749,6 +1939,21 @@ void Backend::load() {
 }
 
 void Backend::loadDemo() {
+    // A few sends, so the history is not an empty box in the picture.
+    const auto sent = [](const char *method, const char *url, int status, const char *at, const char *error = "") {
+        return QVariantMap{{QStringLiteral("method"), QString::fromLatin1(method)},
+                           {QStringLiteral("url"), QString::fromLatin1(url)},
+                           {QStringLiteral("status"), status},
+                           {QStringLiteral("sentAt"), QString::fromLatin1(at)},
+                           {QStringLiteral("error"), QString::fromLatin1(error)}};
+    };
+    m_history = {sent("GET", "https://api.example.com/health", 0, "2026-12-01T09:12:00", "timeout"),
+                 sent("POST", "https://api.example.com/v1/session", 401, "2026-12-01T09:13:00"),
+                 sent("GET", "https://api.example.com/v1/users?active=true", 200, "2026-12-01T09:14:00"),
+                 sent("POST", "https://api.example.com/v1/users", 201, "2026-12-01T09:15:00"),
+                 sent("PUT", "https://api.example.com/v1/users/2", 200, "2026-12-01T09:16:00"),
+                 sent("DELETE", "https://api.example.com/v1/users/3", 204, "2026-12-01T09:17:00")};
+
     // Made-up, and it covers the window: folders, an environment that overrides
     // a global, every body, every auth, and checks. Nothing here is a real account.
     m_variables->setPairs({{QStringLiteral("trace"), QStringLiteral("demo"), true}});
@@ -1961,11 +2166,25 @@ void Backend::commitEditors() {
 void Backend::syncParamsFromUrl() {
     if (!hasCurrent())
         return;
+    // The URL only holds the rows that are sent. A row that is unticked is
+    // not in it, and typing in the URL must not delete it: it keeps its
+    // place, and the URL's parameters fill the ticked rows in order.
     const QVector<Pair> parsed = parseQuery(splitUrl(m_requests.at(m_current).url).query);
-    if (parsed == m_params->pairs())
+    const QVector<Pair> before = m_params->pairs();
+    QVector<Pair> merged;
+    int next = 0;
+    for (const Pair &row : before) {
+        if (!row.included)
+            merged.append(row);
+        else if (next < parsed.size())
+            merged.append(parsed.at(next++));
+    }
+    while (next < parsed.size())
+        merged.append(parsed.at(next++));
+    if (merged == before)
         return;
-    m_params->setPairs(parsed);
-    m_requests[m_current].params = parsed;
+    m_params->setPairs(merged);
+    m_requests[m_current].params = merged;
 }
 
 void Backend::rewriteUrlFromParams() {

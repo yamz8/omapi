@@ -202,6 +202,44 @@ void applyAuth(Request *request, const QJsonValue &authValue) {
         request->auth = QStringLiteral("basic");
         request->username = authAttribute(auth.value(QStringLiteral("basic")), QStringLiteral("username"));
         request->password = authAttribute(auth.value(QStringLiteral("basic")), QStringLiteral("password"));
+    } else if (type == QLatin1String("apikey")) {
+        const QJsonValue key = auth.value(QStringLiteral("apikey"));
+        request->auth = QStringLiteral("apikey");
+        request->apiKeyName = authAttribute(key, QStringLiteral("key"));
+        request->apiKeyValue = authAttribute(key, QStringLiteral("value"));
+        request->apiKeyIn = authAttribute(key, QStringLiteral("in")) == QLatin1String("query") ? QStringLiteral("query")
+                                                                                              : QStringLiteral("header");
+    } else if (type == QLatin1String("oauth2")) {
+        const QJsonValue oauth = auth.value(QStringLiteral("oauth2"));
+        request->auth = QStringLiteral("oauth");
+        request->token = authAttribute(oauth, QStringLiteral("accessToken"));
+        request->oauthTokenUrl = authAttribute(oauth, QStringLiteral("accessTokenUrl"));
+        request->oauthClientId = authAttribute(oauth, QStringLiteral("clientId"));
+        request->oauthClientSecret = authAttribute(oauth, QStringLiteral("clientSecret"));
+        request->oauthScope = authAttribute(oauth, QStringLiteral("scope"));
+    }
+}
+
+// Postman has four bodies this app also has. A file row in a form has no
+// text to keep, so it arrives as a name with an empty value.
+void applyBody(Request *request, const QJsonValue &bodyValue) {
+    if (!bodyValue.isObject())
+        return;
+    const QJsonObject body = bodyValue.toObject();
+    const QString mode = body.value(QStringLiteral("mode")).toString();
+    if (mode == QLatin1String("urlencoded")) {
+        request->bodyMode = QStringLiteral("form");
+        request->formFields = pairsFromPostman(body.value(QStringLiteral("urlencoded")).toArray());
+    } else if (mode == QLatin1String("formdata")) {
+        request->bodyMode = QStringLiteral("multipart");
+        request->formFields = pairsFromPostman(body.value(QStringLiteral("formdata")).toArray());
+    } else if (mode == QLatin1String("graphql")) {
+        const QJsonObject graphql = body.value(QStringLiteral("graphql")).toObject();
+        request->bodyMode = QStringLiteral("graphql");
+        request->body = graphql.value(QStringLiteral("query")).toString();
+        request->graphqlVariables = postmanText(graphql.value(QStringLiteral("variables")));
+    } else {
+        request->body = body.value(QStringLiteral("raw")).toString();
     }
 }
 
@@ -214,7 +252,7 @@ void applyContentType(Request *request) {
     }
 }
 
-Request requestFromItem(const QJsonObject &item) {
+Request requestFromItem(const QJsonObject &item, const QJsonValue &inheritedAuth) {
     Request request;
     request.id = item.value(QStringLiteral("id")).toString();
     request.name = item.value(QStringLiteral("name")).toString();
@@ -236,28 +274,29 @@ Request requestFromItem(const QJsonObject &item) {
     request.url = urlText(url);
     request.params = queryParams(url, request.url);
     request.headers = headersFromPostman(object.value(QStringLiteral("header")));
-    if (object.value(QStringLiteral("body")).isObject())
-        request.body = object.value(QStringLiteral("body")).toObject().value(QStringLiteral("raw")).toString();
-    applyAuth(&request, object.value(QStringLiteral("auth")));
+    applyBody(&request, object.value(QStringLiteral("body")));
+    // A request with no auth of its own uses its folder's, or the collection's.
+    applyAuth(&request, object.contains(QStringLiteral("auth")) ? object.value(QStringLiteral("auth")) : inheritedAuth);
     applyContentType(&request);
     return request;
 }
 
 // An item array is a folder, even if a request slipped in beside it: that is
 // how Postman groups requests. Anything else is a request.
-CollectionNode nodeFromItem(const QJsonObject &object) {
+CollectionNode nodeFromItem(const QJsonObject &object, const QJsonValue &inheritedAuth) {
     CollectionNode node;
     node.id = object.value(QStringLiteral("id")).toString();
     node.name = object.value(QStringLiteral("name")).toString();
     if (object.value(QStringLiteral("item")).isArray()) {
         node.folder = true;
+        const QJsonValue auth = object.contains(QStringLiteral("auth")) ? object.value(QStringLiteral("auth")) : inheritedAuth;
         for (const QJsonValue &child : object.value(QStringLiteral("item")).toArray()) {
             if (child.isObject())
-                node.children.append(nodeFromItem(child.toObject()));
+                node.children.append(nodeFromItem(child.toObject(), auth));
         }
         return node;
     }
-    node.request = requestFromItem(object);
+    node.request = requestFromItem(object, inheritedAuth);
     node.request.id = node.id;
     node.request.name = node.name;
     return node;
@@ -292,7 +331,7 @@ QJsonArray headersToPostman(const Request &request) {
             break;
         }
     }
-    if (!hasType && !request.contentType.isEmpty()) {
+    if (!hasType && !request.contentType.isEmpty() && request.bodyMode == QLatin1String("raw")) {
         headers.append(QJsonObject{{QStringLiteral("key"), QStringLiteral("Content-Type")},
                                    {QStringLiteral("value"), request.contentType}});
     }
@@ -317,7 +356,54 @@ QJsonObject authToPostman(const Request &request) {
                                         {QStringLiteral("value"), request.password},
                                         {QStringLiteral("type"), QStringLiteral("string")}}}}};
     }
+    const auto attribute = [](const char *key, const QString &value) {
+        return QJsonObject{{QStringLiteral("key"), QString::fromLatin1(key)},
+                           {QStringLiteral("value"), value},
+                           {QStringLiteral("type"), QStringLiteral("string")}};
+    };
+    if (request.auth == QLatin1String("apikey")) {
+        return {{QStringLiteral("type"), QStringLiteral("apikey")},
+                {QStringLiteral("apikey"),
+                 QJsonArray{attribute("key", request.apiKeyName), attribute("value", request.apiKeyValue),
+                            attribute("in", request.apiKeyIn == QLatin1String("query") ? QStringLiteral("query")
+                                                                                      : QStringLiteral("header"))}}};
+    }
+    if (request.auth == QLatin1String("oauth")) {
+        return {{QStringLiteral("type"), QStringLiteral("oauth2")},
+                {QStringLiteral("oauth2"),
+                 QJsonArray{attribute("grant_type", QStringLiteral("client_credentials")),
+                            attribute("accessToken", request.token),
+                            attribute("accessTokenUrl", request.oauthTokenUrl),
+                            attribute("clientId", request.oauthClientId),
+                            attribute("clientSecret", request.oauthClientSecret),
+                            attribute("scope", request.oauthScope),
+                            attribute("addTokenTo", QStringLiteral("header"))}}};
+    }
     return {};
+}
+
+QJsonObject bodyToPostman(const Request &request) {
+    if (request.bodyMode == QLatin1String("form")) {
+        return {{QStringLiteral("mode"), QStringLiteral("urlencoded")},
+                {QStringLiteral("urlencoded"), pairsToPostman(request.formFields)}};
+    }
+    if (request.bodyMode == QLatin1String("multipart")) {
+        QJsonArray fields;
+        for (const QJsonValue &value : pairsToPostman(request.formFields)) {
+            QJsonObject field = value.toObject();
+            field.insert(QStringLiteral("type"), QStringLiteral("text"));
+            fields.append(field);
+        }
+        return {{QStringLiteral("mode"), QStringLiteral("formdata")}, {QStringLiteral("formdata"), fields}};
+    }
+    if (request.bodyMode == QLatin1String("graphql")) {
+        return {{QStringLiteral("mode"), QStringLiteral("graphql")},
+                {QStringLiteral("graphql"), QJsonObject{{QStringLiteral("query"), request.body},
+                                                        {QStringLiteral("variables"), request.graphqlVariables}}}};
+    }
+    if (request.body.isEmpty())
+        return {};
+    return {{QStringLiteral("mode"), QStringLiteral("raw")}, {QStringLiteral("raw"), request.body}};
 }
 
 QJsonObject nodeToPostman(const CollectionNode &node) {
@@ -337,10 +423,9 @@ QJsonObject nodeToPostman(const CollectionNode &node) {
                          node.request.method.isEmpty() ? QStringLiteral("GET") : node.request.method},
                         {QStringLiteral("header"), headersToPostman(node.request)},
                         {QStringLiteral("url"), urlToPostman(node.request)}};
-    if (!node.request.body.isEmpty()) {
-        request.insert(QStringLiteral("body"), QJsonObject{{QStringLiteral("mode"), QStringLiteral("raw")},
-                                                           {QStringLiteral("raw"), node.request.body}});
-    }
+    const QJsonObject body = bodyToPostman(node.request);
+    if (!body.isEmpty())
+        request.insert(QStringLiteral("body"), body);
     const QJsonObject auth = authToPostman(node.request);
     if (!auth.isEmpty())
         request.insert(QStringLiteral("auth"), auth);
@@ -374,7 +459,7 @@ PostmanImport importPostman(const QByteArray &json) {
     folder.id = info.value(QStringLiteral("_postman_id")).toString();
     for (const QJsonValue &value : root.value(QStringLiteral("item")).toArray()) {
         if (value.isObject())
-            folder.children.append(nodeFromItem(value.toObject()));
+            folder.children.append(nodeFromItem(value.toObject(), root.value(QStringLiteral("auth"))));
     }
     result.items = {folder};
     result.variables = pairsFromPostman(root.value(QStringLiteral("variable")).toArray());

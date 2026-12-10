@@ -11,6 +11,8 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSignalSpy>
+#include <QClipboard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -276,6 +278,183 @@ private slots:
         backend.setUrl("ftp://example.com/a");
         backend.send();
         QCOMPARE(backend.errorCode(), QString("bad-url"));
+    }
+
+    void hostWithoutASchemeIsSentOverHttp() {
+        // "127.0.0.1:8080/health" is a host and a port, not a scheme.
+        LocalHttp http;
+        QVERIFY(http.server.isListening());
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.setUrl(QStringLiteral("127.0.0.1:%1/health").arg(http.server.serverPort()));
+        backend.send();
+        QTRY_VERIFY(backend.hasResponse());
+        QVERIFY(http.captured.startsWith("GET /health HTTP/1.1"));
+    }
+
+    void unusedFieldsDoNotBlockTheSend() {
+        // A {{name}} left in a token or a body that this send does not use.
+        LocalHttp http;
+        QVERIFY(http.server.isListening());
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.setUrl(http.url("/plain"));
+        backend.setToken("{{gone}}");
+        backend.setBody("{{also_gone}}");
+        backend.setBodyMode("form");
+        backend.setAuth("none");
+        backend.send();
+        QCOMPARE(backend.errorCode(), QString());
+        QTRY_VERIFY(backend.hasResponse());
+    }
+
+    void apiKeyNamedAuthorizationIsSent() {
+        LocalHttp http;
+        QVERIFY(http.server.isListening());
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.setUrl(http.url("/keyed"));
+        backend.setAuth("apikey");
+        backend.setApiKeyName("Authorization");
+        backend.setApiKeyValue("Token abc123");
+        backend.send();
+        QTRY_VERIFY(backend.hasResponse());
+        QVERIFY(http.captured.contains("Authorization: Token abc123"));
+    }
+
+    void queryApiKeyStaysOutOfHistory() {
+        LocalHttp http;
+        QVERIFY(http.server.isListening());
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.setUrl(http.url("/keyed?page=2#top"));
+        backend.setAuth("apikey");
+        backend.setApiKeyName("api_key");
+        backend.setApiKeyValue("hunter2");
+        backend.setApiKeyIn("query");
+        backend.send();
+        QTRY_VERIFY(backend.hasResponse());
+        QVERIFY(http.captured.startsWith("GET /keyed?page=2&api_key=hunter2 HTTP/1.1"));
+        QFile history(dir.filePath("history.json"));
+        QVERIFY(history.open(QIODevice::ReadOnly));
+        const QByteArray stored = history.readAll();
+        QVERIFY(stored.contains("page=2"));
+        QVERIFY(!stored.contains("hunter2"));
+        // The collection and the history hold secrets, so only the user reads them.
+        QVERIFY(backend.saveNow());
+        const auto others = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther;
+        QVERIFY(!(QFile::permissions(dir.filePath("history.json")) & others));
+        QVERIFY(!(QFile::permissions(dir.filePath("collection.json")) & others));
+    }
+
+    void redirectToAnotherHostDropsTheToken() {
+        // localhost and 127.0.0.1 are two hosts to a client, as two sites are.
+        LocalHttp target;
+        QVERIFY(target.server.isListening());
+        QTcpServer first;
+        QVERIFY(first.listen(QHostAddress::LocalHost, 0));
+        const QByteArray location = "http://localhost:" + QByteArray::number(target.server.serverPort()) + "/landed";
+        connect(&first, &QTcpServer::newConnection, &first, [&first, location] {
+            QTcpSocket *sock = first.nextPendingConnection();
+            connect(sock, &QTcpSocket::readyRead, sock, [sock, location] {
+                if (!sock->peek(65536).contains("\r\n\r\n"))
+                    return;
+                sock->readAll();
+                sock->write("HTTP/1.1 302 Found\r\nLocation: " + location + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                sock->disconnectFromHost();
+            });
+        });
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.setUrl(QStringLiteral("http://127.0.0.1:%1/start").arg(first.serverPort()));
+        backend.setAuth("bearer");
+        backend.setToken("sekrit");
+        backend.send();
+        QVERIFY(backend.busy());
+        QSignalSpy busy(&backend, &Backend::busyChanged);
+        QTRY_VERIFY(backend.hasResponse());
+        QVERIFY(target.captured.startsWith("GET /landed HTTP/1.1"));
+        QVERIFY(!target.captured.contains("sekrit"));
+        QVERIFY(!target.captured.toLower().contains("authorization:"));
+        // Busy the whole way: it drops once, at the end, not between the hops.
+        QCOMPARE(busy.count(), 1);
+        QVERIFY(!backend.busy());
+    }
+
+    void copiedSnippetIsWhatASendWouldSend() {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.variables()->add("host", "https://api.example.com");
+        backend.setUrl("{{host}}/v1/session");
+        backend.setMethod("POST");
+        backend.setBodyMode("form");
+        backend.formFields()->add("name", "Ada Lovelace");
+        backend.setAuth("apikey");
+        backend.setApiKeyName("X-Api-Key");
+        backend.setApiKeyValue("example-key");
+        backend.copyRequestAs("curl");
+        const QString copied = QGuiApplication::clipboard()->text();
+        QVERIFY2(copied.contains("https://api.example.com/v1/session"), qPrintable(copied));
+        QVERIFY2(copied.contains("X-Api-Key: example-key"), qPrintable(copied));
+        QVERIFY2(copied.contains("name=Ada"), qPrintable(copied));
+        QVERIFY2(copied.contains("application/x-www-form-urlencoded"), qPrintable(copied));
+    }
+
+    void untickedParamSurvivesTypingInTheUrl() {
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.setUrl("https://example.com/list?page=1&debug=1&size=20");
+        QCOMPARE(backend.params()->rowCount(), 3);
+        backend.params()->setIncluded(1, false);
+        QCOMPARE(backend.url(), QString("https://example.com/list?page=1&size=20"));
+        // Typing in the URL changes the ticked rows and leaves the other be.
+        backend.setUrl("https://example.com/list?page=2&size=20&sort=name");
+        const QVector<Pair> rows = backend.params()->pairs();
+        QCOMPARE(rows.size(), 4);
+        QCOMPARE(rows.at(0).value, QString("2"));
+        QCOMPARE(rows.at(1).key, QString("debug"));
+        QVERIFY(!rows.at(1).included);
+        QCOMPARE(rows.at(2).key, QString("size"));
+        QCOMPARE(rows.at(3).key, QString("sort"));
+        backend.params()->setIncluded(1, true);
+        QCOMPARE(backend.url(), QString("https://example.com/list?page=2&debug=1&size=20&sort=name"));
+    }
+
+    void cookieRowIsSentWithTheStoredCookies() {
+        // The first answer sets a cookie. The second send still carries the
+        // row the user wrote, and the stored cookie after it.
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        QList<QByteArray> seen;
+        connect(&server, &QTcpServer::newConnection, &server, [&server, &seen] {
+            QTcpSocket *sock = server.nextPendingConnection();
+            connect(sock, &QTcpSocket::readyRead, sock, [sock, &seen] {
+                if (!sock->peek(65536).contains("\r\n\r\n"))
+                    return;
+                seen.append(sock->readAll());
+                sock->write("HTTP/1.1 200 OK\r\nSet-Cookie: srv=1; Path=/\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                sock->disconnectFromHost();
+            });
+        });
+        QTemporaryDir dir;
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.setUrl(QStringLiteral("http://127.0.0.1:%1/a").arg(server.serverPort()));
+        backend.headers()->add("Cookie", "mine=abc");
+        backend.send();
+        QTRY_VERIFY(backend.hasResponse());
+        backend.send();
+        QTRY_COMPARE(seen.size(), 2);
+        QTRY_VERIFY(backend.hasResponse());
+        QVERIFY2(seen.at(0).contains("Cookie: mine=abc\r\n"), seen.at(0).constData());
+        QVERIFY2(seen.at(1).contains("Cookie: mine=abc; srv=1\r\n"), seen.at(1).constData());
     }
 
     void sendGetsJsonFromLocalServer() {
@@ -647,6 +826,71 @@ private slots:
             }
         }
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void treeShowsFoldersAndStepsThroughRequests() {
+        QTemporaryDir dir;
+        Translator translator(dir.filePath("language"));
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(dir.filePath("collection.json"));
+        backend.addRequest();
+        backend.setName("Loose");
+        const QString folder = backend.addFolder("Users");
+        backend.openFolder(folder);
+        backend.addRequest();
+        backend.setName("Inside");
+        backend.setCurrentIndex(0);
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // The folder, the request inside it, then the one with no folder.
+        auto *list = item(window->contentItem(), "requestList");
+        QVERIFY(list);
+        QTRY_COMPARE(list->property("count").toInt(), 3);
+        auto *folderRow = item(list, "folderRow");
+        QVERIFY(folderRow);
+
+        // Ctrl+Up walks the rows that show, across folders.
+        QCOMPARE(backend.currentIndex(), 0);
+        QTest::keyClick(window, Qt::Key_Up, Qt::ControlModifier);
+        QCOMPARE(backend.currentIndex(), 1);
+        QCOMPARE(backend.name(), QString("Inside"));
+        QTest::keyClick(window, Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(backend.name(), QString("Loose"));
+
+        // A click folds the folder, and its request leaves the list.
+        const QPoint at = folderRow->mapToScene(QPointF(40, folderRow->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_COMPARE(list->property("count").toInt(), 2);
+        QCOMPARE(backend.currentFolderId(), folder);
+        QCOMPARE(backend.requestCount(), 2);
+
+        // A click on a request opens it.
+        auto *requestRow = item(list, "requestRow");
+        QVERIFY(requestRow);
+        backend.setCurrentIndex(1);
+        const QPoint row = requestRow->mapToScene(QPointF(60, requestRow->height() / 2)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, row);
+        QCOMPARE(backend.name(), QString("Loose"));
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
     }
 
     void windowLoadsAndAnswersTheKeyboard() {

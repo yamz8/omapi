@@ -1,91 +1,72 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 // A column of name/value rows. The model is a PairModel. Each field copies
 // its text when the row is created and writes it back on edit, so a
 // dataChanged from that edit does not shove the cursor to the end.
-ColumnLayout {
+ListView {
     id: root
     required property var pairModel
     property string keyPlaceholder: qsTr("Name")
     property string valuePlaceholder: qsTr("Value")
 
-    // The rows, not the space the list is stretched into. The window uses this
-    // so one parameter does not reserve a blank band above the response.
-    readonly property int fittedHeight: addRow.implicitHeight + spacing + list.contentHeight
+    clip: true
+    spacing: 6
+    model: root.pairModel
+    boundsBehavior: Flickable.StopAtBounds
+    T.ScrollBar.vertical: ThinBar {}
 
-    RowLayout {
-        id: addRow
-        Layout.fillWidth: true
-        Button {
+    delegate: RowLayout {
+        id: row
+        required property int index
+        required property string key
+        required property string value
+        required property bool included
+        width: ListView.view.width - 10
+        spacing: 6
+
+        Check {
+            checked: row.included
+            onToggled: root.pairModel.setIncluded(row.index, checked)
+        }
+        Field {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 100
+            placeholderText: root.keyPlaceholder
+            opacity: row.included ? 1 : 0.5
+            Component.onCompleted: text = row.key
+            onTextEdited: root.pairModel.setKey(row.index, text)
+        }
+        Field {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 160
+            placeholderText: root.valuePlaceholder
+            opacity: row.included ? 1 : 0.5
+            Component.onCompleted: text = row.value
+            onTextEdited: root.pairModel.setValue(row.index, text)
+        }
+        Btn {
+            quiet: true
+            text: "×"
+            font.pixelSize: theme.textSize + 4
+            leftPadding: 0
+            rightPadding: 0
+            tint: Qt.alpha(theme.foreground, 0.6)
+            Accessible.name: qsTr("Remove")
+            onClicked: root.pairModel.remove(row.index)
+        }
+    }
+
+    footer: Item {
+        width: ListView.view.width
+        height: addButton.implicitHeight + (root.count > 0 ? root.spacing : 0)
+        Btn {
+            id: addButton
+            anchors.bottom: parent.bottom
+            quiet: root.count > 0
             text: qsTr("Add")
-            flat: true
-            font.pixelSize: theme.textSize
-            Material.roundedScale: theme.radius
             onClicked: root.pairModel.add()
         }
-        Item { Layout.fillWidth: true }
     }
-
-    ListView {
-        id: list
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        clip: true
-        spacing: 4
-        model: root.pairModel
-        boundsBehavior: Flickable.StopAtBounds
-
-        delegate: Item {
-            id: row
-            required property int index
-            required property string key
-            required property string value
-            required property bool included
-            width: ListView.view.width
-            height: fields.implicitHeight
-
-            RowLayout {
-                id: fields
-                width: parent.width
-                spacing: 6
-
-                CheckBox {
-                    checked: row.included
-                    padding: 4
-                    Material.roundedScale: theme.radius
-                    onToggled: root.pairModel.setIncluded(row.index, checked)
-                }
-                TextField {
-                    id: keyField
-                    Layout.fillWidth: true
-                    placeholderText: root.keyPlaceholder
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                    selectByMouse: true
-                    Component.onCompleted: text = row.key
-                    onTextEdited: root.pairModel.setKey(row.index, text)
-                }
-                TextField {
-                    Layout.fillWidth: true
-                    placeholderText: root.valuePlaceholder
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                    selectByMouse: true
-                    Component.onCompleted: text = row.value
-                    onTextEdited: root.pairModel.setValue(row.index, text)
-                }
-                Button {
-                    text: qsTr("Remove")
-                    flat: true
-                    font.pixelSize: theme.textSize
-                    Material.roundedScale: theme.radius
-                    onClicked: root.pairModel.remove(row.index)
-                }
-            }
-        }
-    }
-
 }
