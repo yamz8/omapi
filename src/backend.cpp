@@ -256,6 +256,64 @@ QVector<Pair> pairsFromJson(const QJsonArray &array) {
     return pairs;
 }
 
+// Re-indents JSON that already parsed. QJsonDocument would sort the keys and
+// rewrite the numbers, and a response should read in the order it was sent.
+QString indentJson(const QString &json) {
+    QString out;
+    out.reserve(json.size() * 2);
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    const auto newline = [&out, &depth] {
+        out += QLatin1Char('\n');
+        out += QString(depth * 2, QLatin1Char(' '));
+    };
+    for (int i = 0; i < json.size(); ++i) {
+        const QChar c = json.at(i);
+        if (inString) {
+            out += c;
+            if (escaped)
+                escaped = false;
+            else if (c == QLatin1Char('\\'))
+                escaped = true;
+            else if (c == QLatin1Char('"'))
+                inString = false;
+            continue;
+        }
+        if (c.isSpace())
+            continue;
+        if (c == QLatin1Char('"')) {
+            inString = true;
+            out += c;
+        } else if (c == QLatin1Char('{') || c == QLatin1Char('[')) {
+            int next = i + 1;
+            while (next < json.size() && json.at(next).isSpace())
+                ++next;
+            out += c;
+            // An empty object or array stays on its line.
+            if (next < json.size() && (json.at(next) == QLatin1Char('}') || json.at(next) == QLatin1Char(']'))) {
+                out += json.at(next);
+                i = next;
+                continue;
+            }
+            ++depth;
+            newline();
+        } else if (c == QLatin1Char('}') || c == QLatin1Char(']')) {
+            depth = qMax(0, depth - 1);
+            newline();
+            out += c;
+        } else if (c == QLatin1Char(',')) {
+            out += c;
+            newline();
+        } else if (c == QLatin1Char(':')) {
+            out += QLatin1String(": ");
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
 bool isUtf8(const QByteArray &bytes) {
     if (bytes.contains('\0'))
         return false;
@@ -1254,7 +1312,7 @@ void Backend::onFinished() {
     auto failRun = [this](const QString &summary) {
         if (!m_running)
             return;
-        finishRunStep(false, summary);
+        finishRunStep(false, summary, m_errorCode, m_errorDetail);
         ++m_runIndex;
         QTimer::singleShot(0, this, &Backend::runNext);
     };
@@ -1351,7 +1409,7 @@ void Backend::onFinished() {
         QJsonParseError parseError;
         const QJsonDocument document = QJsonDocument::fromJson(bytes, &parseError);
         m_json = parseError.error == QJsonParseError::NoError && (document.isObject() || document.isArray());
-        m_pretty = m_json ? QString::fromUtf8(document.toJson(QJsonDocument::Indented)) : QString();
+        m_pretty = m_json ? indentJson(m_body) : QString();
     }
     m_showPretty = m_json;
     m_hasResponse = true;
@@ -1386,7 +1444,7 @@ void Backend::applyChecks() {
     }
 }
 
-void Backend::finishRunStep(bool passed, const QString &summary) {
+void Backend::finishRunStep(bool passed, const QString &summary, const QString &code, const QString &detail) {
     if (m_runIndex < 0 || m_runIndex >= m_requests.size())
         return;
     const Request &request = m_requests.at(m_runIndex);
@@ -1394,7 +1452,10 @@ void Backend::finishRunStep(bool passed, const QString &summary) {
                                  {QStringLiteral("method"), request.method},
                                  {QStringLiteral("url"), request.url},
                                  {QStringLiteral("passed"), passed},
-                                 {QStringLiteral("summary"), summary}});
+                                 {QStringLiteral("summary"), summary},
+                                 // An error is a code the window puts into words, in its language.
+                                 {QStringLiteral("code"), code},
+                                 {QStringLiteral("detail"), detail}});
     if (passed)
         ++m_runPassed;
     else
@@ -1439,7 +1500,7 @@ void Backend::runNext() {
     send();
     if (m_busy)
         return;
-    finishRunStep(false, m_errorDetail.isEmpty() ? m_errorCode : m_errorDetail);
+    finishRunStep(false, m_errorDetail.isEmpty() ? m_errorCode : m_errorDetail, m_errorCode, m_errorDetail);
     ++m_runIndex;
     QTimer::singleShot(0, this, &Backend::runNext);
 }

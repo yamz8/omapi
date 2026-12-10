@@ -72,8 +72,8 @@ ApplicationWindow {
             { keys: "Ctrl+Q, Ctrl+W", action: qsTr("Quit") }
     ]
 
-    readonly property string errorText: {
-        const code = backend.errorCode
+    // An error is a code and a detail, put into words here so it follows the language.
+    function errorMessage(code, detail, language) {
         if (code === "")
             return ""
         if (code === "no-request")
@@ -83,7 +83,7 @@ ApplicationWindow {
         if (code === "bad-url")
             return qsTr("The URL needs to start with http:// or https://")
         if (code === "unknown-variable")
-            return qsTr("Unknown variable: %1").arg(backend.errorDetail)
+            return qsTr("Unknown variable: %1").arg(detail)
         if (code === "empty-token")
             return qsTr("Enter a token first")
         if (code === "empty-username")
@@ -95,33 +95,36 @@ ApplicationWindow {
         if (code === "empty-client")
             return qsTr("Enter a client ID first")
         if (code === "bad-graphql")
-            return qsTr("Variables are not JSON: %1").arg(backend.errorDetail)
+            return qsTr("Variables are not JSON: %1").arg(detail)
         if (code === "oauth")
-            return qsTr("Could not fetch a token: %1").arg(backend.errorDetail)
+            return qsTr("Could not fetch a token: %1").arg(detail)
         if (code === "mock")
-            return qsTr("Could not start the mock server: %1").arg(backend.errorDetail)
+            return qsTr("Could not start the mock server: %1").arg(detail)
         if (code === "curl")
-            return qsTr("Could not read that cURL command: %1").arg(backend.errorDetail)
+            return qsTr("Could not read that cURL command: %1").arg(detail)
         if (code === "postman")
-            return qsTr("Could not read that Postman collection: %1").arg(backend.errorDetail)
+            return qsTr("Could not read that Postman collection: %1").arg(detail)
         if (code === "picker")
-            return qsTr("Could not open the file dialog: %1").arg(backend.errorDetail)
+            return qsTr("Could not open the file dialog: %1").arg(detail)
         if (code === "export")
-            return qsTr("Could not write that file: %1").arg(backend.errorDetail)
+            return qsTr("Could not write that file: %1").arg(detail)
         if (code === "timeout")
             return qsTr("Timed out after %1 seconds").arg(backend.timeoutSeconds.toLocaleString(Qt.locale(translator.language), "f", 0))
         if (code === "too-large")
             return qsTr("Response is larger than %1 MB").arg(backend.maxMegabytes.toLocaleString(Qt.locale(translator.language), "f", 0))
         if (code === "network")
-            return qsTr("Request failed: %1").arg(backend.errorDetail)
+            return qsTr("Request failed: %1").arg(detail)
         return ""
     }
+    readonly property string errorText: errorMessage(backend.errorCode, backend.errorDetail, translator.language)
 
     readonly property string responseText: {
-        if (!backend.hasResponse || backend.binary)
+        if (!backend.hasResponse)
             return ""
         if (responseTab === 1)
             return backend.responseHeadersText
+        if (backend.binary)
+            return ""
         if (backend.showPretty && backend.json)
             return backend.prettyBody
         return backend.responseBody
@@ -414,7 +417,17 @@ ApplicationWindow {
     // A caption beside its field in a form.
     component FormLabel: Label {
         color: win.dim
+        // Every form's labels share one column, so the fields do not shift
+        // from one kind of auth to the next.
+        Layout.minimumWidth: formLabelMetrics.width
         Layout.alignment: Qt.AlignVCenter
+    }
+
+    TextMetrics {
+        id: formLabelMetrics
+        font.pixelSize: theme.textSize
+        text: [qsTr("Client secret"), qsTr("Token URL"), qsTr("Username"), qsTr("Password"), qsTr("Key name"), qsTr("Key value")]
+              .reduce((longest, label) => label.length > longest.length ? label : longest, "")
     }
 
     Item {
@@ -781,12 +794,12 @@ ApplicationWindow {
                                     placeholderText: backend.bodyMode === "graphql" ? qsTr("Query") : qsTr("Body")
                                     onTextEdited: if (!win.applying) backend.setBody(text)
                                 }
-                                Field {
+                                Area {
                                     id: graphqlField
                                     visible: backend.bodyMode === "graphql"
                                     Layout.fillWidth: true
+                                    Layout.preferredHeight: Math.round(theme.textSize * 6.5)
                                     placeholderText: qsTr("Variables JSON")
-                                    font.family: "monospace"
                                     onTextEdited: if (!win.applying) backend.setGraphqlVariables(text)
                                 }
                                 PairEditor {
@@ -819,6 +832,15 @@ ApplicationWindow {
                                         model: win.authLabels
                                         Layout.preferredWidth: 200
                                         onActivated: if (!win.applying) backend.setAuth(win.authValues[currentIndex])
+                                    }
+
+                                    Item { visible: backend.auth === "none"; implicitWidth: 1; implicitHeight: 1 }
+                                    Label {
+                                        visible: backend.auth === "none"
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        text: qsTr("Nothing is added to this request. A header you write yourself is still sent.")
+                                        color: win.dim
                                     }
 
                                     FormLabel { visible: tokenField.visible; text: qsTr("Token") }
@@ -1020,14 +1042,18 @@ ApplicationWindow {
                                         id: checkRow
                                         required property int index
                                         required property var modelData
-                                        readonly property string kind: modelData.kind
+                                        // Its own copy: picking a kind does not reload the list, which would drop what is being typed.
+                                        property string kind: modelData.kind
                                         width: ListView.view.width - 10
                                         spacing: 6
                                         Pick {
                                             model: win.checkKindLabels
                                             currentIndex: Math.max(0, win.checkKinds.indexOf(checkRow.kind))
                                             Layout.preferredWidth: 120
-                                            onActivated: backend.setCheck(checkRow.index, win.checkKinds[currentIndex], pathField.text, expectedField.text)
+                                            onActivated: {
+                                                checkRow.kind = win.checkKinds[currentIndex]
+                                                backend.setCheck(checkRow.index, checkRow.kind, pathField.text, expectedField.text)
+                                            }
                                         }
                                         Field {
                                             id: pathField
@@ -1135,7 +1161,7 @@ ApplicationWindow {
                                 }
                                 Item { Layout.fillWidth: true }
                                 Row {
-                                    visible: backend.hasResponse && !backend.binary
+                                    visible: backend.hasResponse
                                     TabChip {
                                         text: qsTr("Body")
                                         active: win.responseTab === 0
@@ -1157,6 +1183,13 @@ ApplicationWindow {
                                     objectName: "copyButton"
                                     visible: backend.hasResponse
                                     text: backend.copied ? qsTr("Copied") : qsTr("Copy")
+                                    // Wide enough for either word, so the row does not shift when it changes.
+                                    Layout.minimumWidth: Math.ceil(copyMetrics.width) + leftPadding + rightPadding
+                                    TextMetrics {
+                                        id: copyMetrics
+                                        font.pixelSize: theme.textSize
+                                        text: qsTr("Copied").length > qsTr("Copy").length ? qsTr("Copied") : qsTr("Copy")
+                                    }
                                     enabled: win.responseText !== ""
                                     onClicked: win.copyResponse()
                                 }
@@ -1193,7 +1226,7 @@ ApplicationWindow {
                                         Layout.preferredHeight: 32
                                     }
                                     Label {
-                                        visible: backend.binary && !backend.busy
+                                        visible: backend.binary && win.responseTab === 0 && !backend.busy
                                         Layout.fillWidth: true
                                         horizontalAlignment: Text.AlignHCenter
                                         wrapMode: Text.Wrap
@@ -1217,7 +1250,7 @@ ApplicationWindow {
                                         font.family: "monospace"
                                     }
                                     Label {
-                                        visible: backend.hasResponse && !backend.binary && win.responseText === "" && !backend.busy
+                                        visible: backend.hasResponse && !(backend.binary && win.responseTab === 0) && win.responseText === "" && !backend.busy
                                         Layout.fillWidth: true
                                         horizontalAlignment: Text.AlignHCenter
                                         text: qsTr("Empty response")
@@ -1227,7 +1260,7 @@ ApplicationWindow {
 
                                 Flickable {
                                     id: responseFlick
-                                    visible: backend.hasResponse && !backend.binary && win.responseText !== ""
+                                    visible: backend.hasResponse && win.responseText !== ""
                                     anchors.fill: parent
                                     anchors.margins: 1
                                     clip: true
@@ -1460,6 +1493,7 @@ ApplicationWindow {
         id: buttons
         property string rejectText: qsTr("Cancel")
         property string acceptText: ""
+        property bool danger: false
         property alias rejectButton: rejectButton
         signal accepted()
         signal rejected()
@@ -1477,6 +1511,7 @@ ApplicationWindow {
         Btn {
             visible: buttons.acceptText !== ""
             primary: true
+            danger: buttons.danger
             text: buttons.acceptText
             onClicked: buttons.accepted()
         }
@@ -1502,6 +1537,7 @@ ApplicationWindow {
             SheetButtons {
                 id: cancelDelete
                 acceptText: qsTr("Delete")
+                danger: true
                 onAccepted: deleteDialog.accept()
                 onRejected: deleteDialog.reject()
             }
@@ -1543,8 +1579,18 @@ ApplicationWindow {
         id: importDialog
         objectName: "importDialog"
         title: qsTr("Import cURL")
+        // A command that cannot be read stays in the box, with what was wrong under it.
+        property string problem: ""
+        onAboutToShow: problem = ""
         onOpened: importField.forceActiveFocus()
-        onAccepted: if (backend.importCurlCommand(importField.text)) importField.text = ""
+        function tryImport() {
+            if (backend.importCurlCommand(importField.text)) {
+                importField.text = ""
+                accept()
+            } else {
+                problem = win.errorText
+            }
+        }
 
         ColumnLayout {
             spacing: 12
@@ -1557,9 +1603,16 @@ ApplicationWindow {
                 implicitHeight: 160
                 placeholderText: qsTr("cURL command")
             }
+            Label {
+                visible: importDialog.problem !== ""
+                Layout.fillWidth: true
+                text: importDialog.problem
+                color: theme.colors.red
+                wrapMode: Text.Wrap
+            }
             SheetButtons {
                 acceptText: qsTr("Import")
-                onAccepted: importDialog.accept()
+                onAccepted: importDialog.tryImport()
                 onRejected: importDialog.reject()
             }
         }
@@ -1647,9 +1700,12 @@ ApplicationWindow {
                         elide: Text.ElideRight
                     }
                     Label {
-                        text: modelData.passed ? qsTr("OK") : modelData.summary
+                        // A row has little room, and its red dot already says it failed.
+                        text: modelData.passed ? qsTr("OK")
+                              : modelData.code === "network" ? modelData.detail
+                              : (win.errorMessage(modelData.code, modelData.detail, translator.language) || modelData.summary)
                         color: modelData.passed ? win.dim : theme.colors.red
-                        Layout.maximumWidth: 220
+                        Layout.maximumWidth: 260
                         elide: Text.ElideRight
                     }
                 }
@@ -1714,6 +1770,7 @@ ApplicationWindow {
             SheetButtons {
                 id: cancelDeleteFolder
                 acceptText: qsTr("Delete")
+                danger: true
                 onAccepted: deleteFolderDialog.accept()
                 onRejected: deleteFolderDialog.reject()
             }

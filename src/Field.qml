@@ -21,6 +21,9 @@ T.TextField {
     font.pixelSize: theme.textSize
     selectByMouse: true
     hoverEnabled: true
+    // A long URL or name reads from its start until you are typing in it.
+    onTextChanged: if (!activeFocus) cursorPosition = 0
+    onActiveFocusChanged: if (!activeFocus) cursorPosition = 0
 
     Text {
         anchors.fill: parent

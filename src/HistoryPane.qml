@@ -17,7 +17,10 @@ Popup {
     focus: true
     padding: 24
     width: Math.min(720, windowWidth - 64)
-    height: Math.min(480, windowHeight - 64)
+    // As tall as its rows, up to what the window has room for.
+    readonly property int rowHeight: Math.round(theme.textSize * 2.7)
+    height: Math.min(480, windowHeight - 64,
+                     backend.history.length > 0 ? 2 * padding + rowHeight * 2 + 30 + backend.history.length * (rowHeight + 2) : 240)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Material.roundedScale: theme.radius
 

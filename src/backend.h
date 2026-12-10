@@ -342,7 +342,7 @@ private:
     void onFinished();
     void onOAuthFinished();
     void runNext();
-    void finishRunStep(bool passed, const QString &summary);
+    void finishRunStep(bool passed, const QString &summary, const QString &code = {}, const QString &detail = {});
     void applyChecks();
     void dispatch(const QNetworkRequest &request, const QByteArray &method, const QByteArray &body);
     QString historyPath() const;
